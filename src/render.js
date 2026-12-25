@@ -1,0 +1,477 @@
+import * as T from 'three'
+import {direction,dist,point,plus,clamp,mix,rand,TAU,PI,damp,GEAR} from './core.js'
+import {BLOCKS,B,W,D,H,CHUNK,ci} from './world.js'
+import {terrainMesh,createSky,makePalette,Batch} from './mesh.js'
+import {decorationMesh,createModels} from './models.js'
+import {Viewmodel} from './viewmodel.js'
+import {FallingPieces} from './debris.js'
+import {FragmentView} from './fragments.js'
+import {isTitan} from './titans.js'
+import {poseTitan,titanModel} from './titan-models.js'
+import {KINDS} from './game.js'
+import {tint} from './textures.js'
+
+const UP=new T.Vector3(0,1,0),mat4=new T.Matrix4(),v3=new T.Vector3(),q4=new T.Quaternion()
+const val3=c=>new T.Vector3((c>>16)/255,((c>>8)&255)/255,(c&255)/255)
+const plain=(color,alpha=1,depthWrite=true)=>new T.MeshBasicMaterial({color,transparent:alpha!==1,opacity:alpha,depthWrite})
+function freeGeometry(group){group.traverse(o=>o.geometry?.dispose())}
+function cubeMaterial(){
+  return new T.ShaderMaterial({
+    vertexShader:`
+    varying vec3 c;
+    void main(){
+      vec3 n = mat3(instanceMatrix)*normal;
+      float f = .79+.22*dot(normalize(n),normalize(vec3(-.6,1.,.5)));
+      c=instanceColor*vec3(f,f,f+.03);
+      gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+    }`,
+    fragmentShader:'varying vec3 c;void main(){gl_FragColor=vec4(c,1.);}'
+  })
+}
+
+export class Renderer {
+  constructor(canvas,settings){
+    this.canvas=canvas
+    this.settings=settings
+    this.renderer=new T.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})
+    this.renderer.autoClear=false
+    this.renderer.info.autoReset=false
+    this.cam=new T.PerspectiveCamera(settings.fov,16/9,.032,248)
+    this.cam.rotation.order='YXZ'
+    this.viewmodel=new Viewmodel()
+    this.effects=[];this.clock=0;this.shake=0;this.flash=0;this.region=-1
+    this.world=null
+    this.impactSounds=[]
+    this.dynamicScale=1
+    this.resize()
+  }
+  resize(){
+    const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight)
+    const vh=Math.round(clamp(h*.72,402,690)*[.72,1,1.46][this.settings.detail]*this.dynamicScale)
+    this.width=w;this.height=h;this.ratio=w/h
+    this.renderer.setSize(Math.round(vh*w/h),vh,false)
+    this.cam.aspect=w/h
+    this.cam.updateProjectionMatrix()
+    this.viewmodel.resize(w/h)
+  }
+  clearEffects(){
+    this.shake=0;this.flash=0;this.effects.length=0
+    this.falling?.clear()
+    this.fragments?.clear()
+    this.impactSounds.length=0
+    if(this.cubes)this.cubes.count=0
+    this.rings?.forEach(m=>{m.visible=false})
+    this.trails?.forEach(m=>{m.visible=false})
+  }
+  disposeWorld(){
+    if(!this.scene)return
+    this.fragments.dispose()
+    const mats=new Set(),geo=new Set(),textures=new Set()
+    this.scene.traverse(o=>{
+      if(o.geometry)geo.add(o.geometry)
+      if(o.material)mats.add(o.material)
+    })
+    for(const key of ['ground','glass','plain','decals'])mats.add(this.pal[key])
+    mats.add(this.hurtMat)
+    for(const mat of mats){
+      if(mat.uniforms)for(const u of Object.values(mat.uniforms))if(u.value?.isTexture)textures.add(u.value)
+      mat.dispose()
+    }
+    for(const t of textures)t.dispose()
+    for(const g of geo)g.dispose()
+    this.models.dispose()
+    this.cubes.dispose()
+    this.blobs.dispose()
+    this.ghosts.dispose()
+    this.renderer.renderLists.dispose()
+  }
+  reset(sim){
+    this.disposeWorld()
+    this.region=sim.region;this.world=sim.w;this.sim=sim
+    this.scene=new T.Scene()
+    this.pal=makePalette(this.region)
+    this.falling=new FallingPieces(this.scene,sim.w,this.pal)
+    this.scene.add(createSky(this.region))
+    this.chunks=new Map()
+    this.decor=new Map()
+    this.rotors=new Set()
+    this.stacks=sim.w.decor.filter(o=>o.kind==='smoke')
+    this.models=createModels(this.pal)
+    this.fragments=new FragmentView(this.scene,sim.w,this.models,this.settings,this.pal,(name,at)=>{
+      if(this.impactSounds.length<5&&!this.impactSounds.some(v=>v.name===name))this.impactSounds.push({name,at:point(at.x,at.y,at.z)})
+    })
+    this.actors=new Map()
+    this.static=new Map()
+    this.hurtMat=this.pal.make(this.pal.blank)
+    this.hurtMat.fragmentShader=this.hurtMat.fragmentShader.replace('vec3 base=texel.rgb*vTint;','vec3 base=mix(vTint,vec3(1.,.83,.6),.7);')
+    this.shape=new T.BoxGeometry(1,1,1)
+    this.outline=new T.LineSegments(new T.EdgesGeometry(this.shape),new T.LineBasicMaterial({color:0x7fffe5,transparent:true,opacity:.96,depthWrite:false}))
+    this.preview=new T.Mesh(this.shape,plain(0x5deeba,.24,false))
+    this.outline.scale.setScalar(1.01);this.preview.scale.setScalar(1.006)
+    this.scene.add(this.outline,this.preview)
+    this.ghosts=new T.InstancedMesh(this.shape,this.preview.material,4096)
+    this.ghosts.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.ghosts.frustumCulled=false
+    this.ghosts.visible=false
+    this.scene.add(this.ghosts)
+    this.cubes=new T.InstancedMesh(this.shape,cubeMaterial(),1050)
+    this.cubes.frustumCulled=false
+    this.cubes.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.cubes.setColorAt(0,new T.Color(1,1,1))
+    this.scene.add(this.cubes)
+    this.trails=Array.from({length:38},()=>{
+      const m=new T.Mesh(this.shape,plain(0xffd778,.92,false))
+      m.visible=false;m.renderOrder=3;this.scene.add(m);return m
+    })
+    const torus=new T.TorusGeometry(1,.039,5,24)
+    this.rings=Array.from({length:10},()=>{
+      const m=new T.Mesh(torus,plain(0xffe569,.85,false))
+      m.visible=false;m.renderOrder=3;this.scene.add(m);return m
+    })
+    this.blobs=new T.InstancedMesh(this.shape,plain(0x3f2332,.32,false),180)
+    this.blobs.frustumCulled=false
+    this.blobs.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    this.scene.add(this.blobs)
+    this.clearEffects()
+    for(let j=0;j<W/CHUNK*D/CHUNK;j++){
+      this.refreshChunk(j);this.refreshDecor(j)
+    }
+    sim.w.dirty.clear();sim.w.dirtyDecor.clear();sim.w.cutChunks.clear()
+    this.cycle=0
+    for(const t of sim.targets){
+      const m=this.models.model('beacon')
+      const beam=new T.Mesh(this.shape,plain(0xff4744,.54,false))
+      const glow=new T.Mesh(this.shape,plain(0xff3542,.18,false))
+      m.position.set(t.x,t.y,t.z);beam.position.set(t.x,t.y+10,t.z)
+      beam.scale.set(.226,13,.226);glow.position.copy(beam.position);glow.scale.set(.65,13,.65)
+      this.scene.add(m,beam,glow);this.static.set(t,{m,beam,glow})
+    }
+    this.exitBeam=new T.Mesh(this.shape,plain(0x24ffd0,.34,false))
+    this.exitBeam.position.set(sim.exit.x,sim.exit.y+12,sim.exit.z)
+    this.exitBeam.scale.set(1.74,24,1.74)
+    this.scene.add(this.exitBeam)
+  }
+  refreshChunk(j){
+    const w=this.world,x=j%(W>>4),z=Math.floor(j/(W>>4))
+    if(this.chunks.has(j)){
+      const prev=this.chunks.get(j)
+      this.scene.remove(prev);freeGeometry(prev)
+    }
+    const obj=new T.Group()
+    const batch=new Batch()
+    const terrain=new T.Mesh(terrainMesh(w,x,z,batch),this.pal.ground)
+    if(batch.ids.length)obj.add(batch.mesh(this.pal.glass))
+    obj.add(terrain)
+    this.chunks.set(j,obj);this.scene.add(obj)
+  }
+  refreshDecor(j){
+    const prev=this.decor.get(j)
+    if(prev){
+      for(const m of prev.children)this.rotors.delete(m)
+      this.scene.remove(prev);freeGeometry(prev)
+    }
+    const next=decorationMesh(this.world,j%(W>>4),Math.floor(j/(W>>4)),this.pal)
+    for(const m of next.children)if(m.userData.rpm)this.rotors.add(m)
+    this.decor.set(j,next);this.scene.add(next)
+  }
+  edits(){
+    const w=this.world
+    if(!w.dirty.size&&!w.dirtyDecor.size)return
+    // Update actual cuts before neighbours whose indirect lighting changed.
+    // Bound deferred shading work during a chain reaction. World collision,
+    // ray tests and undo operate on the new voxels immediately.
+    const start=performance.now(),eye=this.sim.eye
+    const cost=i=>{
+      const cols=W/CHUNK
+      const d=(eye.x-(i%cols+.5)*CHUNK)**2+(eye.z-(Math.floor(i/cols)+.5)*CHUNK)**2
+      return (w.cutChunks.has(i)?0:40000)+d
+    }
+    const order=[...w.dirty]
+    if(order.length>1)order.sort((a,b)=>cost(a)-cost(b))
+    let updated=0
+    for(const i of order){
+      this.refreshChunk(i)
+      w.dirty.delete(i);w.cutChunks.delete(i)
+      if(++updated>=2&&performance.now()-start>=5.5)break
+    }
+    // After reconstruction, queue distant props behind the nearby structure.
+    const props=[...w.dirtyDecor]
+    if(props.length>3)props.sort((a,b)=>cost(a)-cost(b))
+    for(const i of props){
+      this.refreshDecor(i)
+      w.dirtyDecor.delete(i)
+      if(props.length>3&&performance.now()-start>=7)break
+    }
+  }
+  // Camera-space handoff only. Keep simulated collisions at the original coordinates.
+  throwView(p,age){
+    v3.set(p.x,p.y,p.z)
+    if(age<.32){
+      v3.applyMatrix4(this.cam.matrixWorldInverse)
+      const depth=Math.max(.01,-v3.z),k=depth*Math.exp(-age*8.64)*(1-(age/.32)**3)
+      v3.x+=.48*k/this.cam.projectionMatrix.elements[0]
+      v3.y-=.62*k/this.cam.projectionMatrix.elements[5]
+      v3.applyMatrix4(this.cam.matrixWorld)
+    }
+    return point(v3.x,v3.y,v3.z)
+  }
+  project(p,offset=0){
+    v3.set(p.x,p.y+offset,p.z).applyMatrix4(this.cam.matrixWorldInverse)
+    const depth=-v3.z
+    v3.applyMatrix4(this.cam.projectionMatrix)
+    return {x:(v3.x*.5+.5)*this.width,y:(.5-v3.y*.5)*this.height,depth,visible:depth>.1&&Math.abs(v3.x)<1&&Math.abs(v3.y)<1}
+  }
+  effect(e){
+    switch(e.kind){
+      case 'tumble':
+        if(this.settings.fragments!==0)this.falling.add(e.cells,this.sim.eye)
+        break
+      case 'rebuild':{
+        this.clearEffects()
+        // Bright voxel outlines sink into the rebuilt surfaces as the scan expands.
+        const cells=e.restored,step=Math.max(1,Math.ceil(cells.length/380))
+        for(let i=0;i<cells.length;i+=step){
+          const {x,y,z}=cells[i]
+          if(!this.world.get(x,y,z))continue
+          const ttl=.42+Math.random()*.76
+          this.effects.push({kind:'weave',x:x+.5,y:y+.5,z:z+.5,ttl,life:ttl})
+        }
+        break
+      }
+      case 'spray':case 'fracture':case 'wreck':case 'rupture':this.fragments.enqueue(e,this.sim.eye);break
+      case 'clearFall':
+        this.falling.clear();this.fragments.clear()
+        this.effects=this.effects.filter(item=>item.kind!=='cube'&&item.kind!=='ring')
+        for(const m of this.rings)m.visible=false
+        this.flash=this.shake=0
+        this.impactSounds.length=0
+        break
+      case 'puff':{
+        const n=Math.min(e.n,800-this.effects.length)
+        for(let i=0;i<n;i++){
+          const size=e.scale*(.39+Math.random()*.84)
+          const t=.22+Math.random()*.55
+          this.effects.push({kind:'cube',...e.at,vx:(Math.random()-.5)*e.power*2,vy:(Math.random()-.17)*e.power*1.37,
+            vz:(Math.random()-.5)*e.power*2,life:t,ttl:t,size,angle:Math.random()*6.28,c:tint(e.c,.76+Math.random()*.56)})
+        }
+        break
+      }
+      case 'shake':this.shake=Math.max(this.shake,e.amount);break
+      case 'blast':{
+        this.fragments.blast(e.at,e.r)
+        const m=this.rings.find(m=>!m.visible)
+        if(m){
+          m.visible=true;m.position.copy(e.at);m.rotation.x=-PI*.5;m.rotation.z=Math.random()
+          this.effects.push({kind:'ring',ttl:.36,r:e.r,mesh:m})
+        }
+        this.flash=.39
+        this.pal.common.flareAt.value.copy(e.at)
+        break
+      }
+      case 'beam':{
+        const mesh=this.trails.find(m=>!m.visible)
+        if(!mesh)break
+        const p=this.sim.p,zoom=p.zoom
+        const src=point(e.from.x+Math.cos(p.yaw)*.32*(1-zoom)+e.dir.x*.54,e.from.y-.21+.14*zoom+e.dir.y*.54,e.from.z+Math.sin(p.yaw)*.32*(1-zoom)+e.dir.z*.54)
+        const d=dist(src,e.to)
+        mesh.visible=true;mesh.position.set((src.x+e.to.x)*.5,(src.y+e.to.y)*.5,(src.z+e.to.z)*.5)
+        mesh.scale.set(e.width,Math.max(.012,d),e.width)
+        mesh.quaternion.setFromUnitVectors(UP,v3.set(e.to.x-src.x,e.to.y-src.y,e.to.z-src.z).normalize())
+        mesh.material.color.setHex(e.color)
+        this.effects.push({kind:'line',mesh,ttl:.065,life:.065})
+        break
+      }
+    }
+  }
+  putCube(x,y,z,w,h,d,c,rot=0){
+    if(this.cubeIndex>=1050)return
+    q4.setFromAxisAngle(UP,rot)
+    mat4.makeRotationFromQuaternion(q4).scale(v3.set(w,h,d)).setPosition(x,y,z)
+    this.cubes.setMatrixAt(this.cubeIndex,mat4)
+    this.cubes.setColorAt(this.cubeIndex++,new T.Color((c>>16)/255,((c>>8)&255)/255,(c&255)/255))
+  }
+  effectsStep(dt){
+    const world=this.world
+    if(this.settings.fragments===0&&this.falling.active.length)this.falling.clear()
+    this.falling.update(dt,(at,c,count,cells)=>{
+      this.fragments.impact(at,c,count,cells)
+      this.effect({kind:'puff',at,c,n:Math.min(12,3+count),power:4,scale:.17})
+      if(count>=8)this.shake=Math.max(this.shake,.047*clamp(1-dist(at,this.sim.p)/28,0,1))
+    })
+    this.fragments.update(dt)
+    this.effects=this.effects.filter(e=>{
+      e.ttl-=dt
+      if(e.ttl<=0){if(e.mesh)e.mesh.visible=false;return false}
+      if(e.kind==='cube'){
+        e.vy-=dt*12;e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt
+        if(world.get(Math.floor(e.x),Math.floor(e.y),Math.floor(e.z))){
+          e.x-=e.vx*dt;e.y-=e.vy*dt;e.z-=e.vz*dt;e.vy*=-.41;e.vx*=.58;e.vz*=.58
+        }
+        const r=e.size*clamp(e.ttl*7,.1,1)
+        this.putCube(e.x,e.y,e.z,r,r,r,e.c,e.angle+e.ttl*7)
+      }else if(e.kind==='weave'){
+        const h=e.ttl/e.life
+        this.putCube(e.x,e.y+h*1.8,e.z,.95*h,.065,.95*h,0x51faff)
+        this.putCube(e.x,e.y+h*2.25,e.z,.092,.32*h,.092,0xc4ffff)
+      }else if(e.kind==='line'){
+        e.mesh.material.opacity=.9*e.ttl/e.life
+      }else if(e.kind==='ring'){
+        e.mesh.scale.setScalar(e.r*(1-e.ttl/.36)**.65*1.35)
+        e.mesh.material.opacity=e.ttl*2.1
+      }
+      return true
+    })
+  }
+  instances(sim,clock){
+    let slot=0
+    const used=new Set()
+    for(const m of this.rotors)m.rotation.z=clock*m.userData.rpm
+    for(const s of this.stacks){
+      if(sim.w.get(Math.floor(s.x),Math.floor(s.y),Math.floor(s.z))!==B.signal)continue
+      for(let i=0;i<10;i++){
+        const u=((clock*.19+i*.1+s.x*.1)%1),a=(.62+u*1.32)*Math.min(.98,7*(1-u))
+        const x=s.x+u*u*4.9+Math.sin(u*8.3+clock)*.23
+        this.putCube(x,s.y+.48+u*8.9,s.z+Math.sin(u*9+clock*.4)*.38,a,a*.81,a,[0x915d69,0xab7078,0xc67a72,0xe38573][Math.floor(u*4)],u*.8)
+      }
+    }
+    const mark=(e,size)=>{
+      if(slot>=180)return
+      const y=sim.w.surface(e.x,e.z,e.y+.05)
+      if(y>e.y+.14||e.y-y>8)return
+      mat4.makeScale(size,.016,size*.77).setPosition(e.x,y+.008,e.z)
+      this.blobs.setMatrixAt(slot++,mat4)
+    }
+    const active=(e,make)=>{
+      let s=this.actors.get(e.id)
+      if(!s){s=make();this.scene.add(s.root);this.actors.set(e.id,s)}
+      used.add(e.id)
+      return s
+    }
+    for(const e of sim.units){
+      if(e.hp<=0)continue
+      if(isTitan(e)){
+        const model=active(e,()=>titanModel(e.titan,this.pal.plain))
+        poseTitan(this,model,e,sim.time);mark(e,2.74)
+        continue
+      }
+      const s=active(e,()=>this.models.robot(e.kind))
+      s.root.visible=dist(e,sim.p)<79
+      if(!s.root.visible)continue
+      const k=KINDS[e.kind],high=e.drone?Math.sin(clock*2.3+e.phase)*.089:Math.sin(e.walk*2)*.034
+      s.root.position.set(e.x,e.y+high,e.z)
+      s.root.rotation.y=e.yaw
+      s.root.rotation.z=e.flash*.72
+      s.head.position.y=(e.drone?0:Math.sin(clock*2+e.phase)*.035)
+      s.legs.forEach((leg,i)=>{
+        const a=Math.sin(e.walk+i*PI)
+        leg.position.y=Math.max(a,0)*.147;leg.position.z=a*.22
+      })
+      const activeMat=e.flash>.042?this.hurtMat:this.pal.plain
+      if(s.head.material!==activeMat)for(const m of s.root.children)m.material=activeMat
+      if(e.warm>0){
+        const size=.11+(.56-e.warm)*.48
+        this.putCube(e.x+.54*Math.sin(e.yaw),e.y+(e.drone?.33:1.05*k.size),e.z+.54*Math.cos(e.yaw),size,size,size,0xffda7b)
+      }
+      mark(e,k.size*1.29)
+    }
+    for(const a of sim.loot){
+      const s=active(a,()=>({root:this.models.model(a.kind)}))
+      s.root.position.set(a.x,a.y+.24+Math.sin(clock*2.67+a.id)*.092,a.z)
+      s.root.rotation.y=clock*1.02+a.id*1.86
+      mark(a,.65)
+    }
+    for(const q of sim.orbs){
+      const s=active(q,()=>({root:this.models.model('orb')}))
+      const m=s.root
+      m.position.set(q.x,q.y,q.z);m.rotation.set(q.age*11,q.age*5,q.age*9.13)
+      m.scale.setScalar(q.tint?.68:q.kind==='enemy'?.92:1.2)
+      if(q.kind==='ball'){
+        m.position.copy(this.throwView(q,q.age))
+        m.scale.setScalar(Math.min(.84,q.age*4.9))
+        if(q.age>.13)this.putCube(m.position.x-q.vx*.018,m.position.y-q.vy*.018,m.position.z-q.vz*.018,.1,.1,.1,0xffe091)
+        continue
+      }
+      if(q.tint)this.putCube(q.x,q.y,q.z,.27,.27,.27,q.tint,q.age*4)
+      this.putCube(q.x-q.vx*.018,q.y-q.vy*.018,q.z-q.vz*.018,.143,.136,.137,q.tint||(q.kind==='enemy'?0xff2f21:0xffe091))
+    }
+    for(const [id,obj] of this.actors)if(!used.has(id)){
+      if(obj.parts)freeGeometry(obj.root)
+      this.scene.remove(obj.root);this.actors.delete(id)
+    }
+    this.blobs.count=slot
+    if(slot)this.blobs.instanceMatrix.needsUpdate=true
+    for(const [a,s] of this.static){
+      s.m.visible=s.glow.visible=s.beam.visible=a.hp>0
+      s.m.material=a.flash>.064?this.hurtMat:this.pal.plain
+      s.beam.material.opacity=.52+.26*Math.cos(clock*3.1)
+      s.glow.material.opacity=.11+.07*Math.sin(clock*2.5)
+    }
+    this.exitBeam.visible=sim.extraction
+  }
+  render(sim,dt,paused=false,ready=false){
+    if(this.world!==sim.w)this.reset(sim)
+    const s=this.settings,p=sim.p,cam=this.cam,r=this.renderer
+    r.info.reset()
+    this.edits()
+    this.clock+=paused?0:dt
+    const time=this.clock,d=paused?0:dt
+    const hint=p.slot===5?sim.buildTarget():null
+    this.preview.visible=!!hint&&!hint.stamp
+    this.outline.visible=false
+    this.outline.scale.setScalar(1.01)
+    const selection=sim.copyBounds()
+    this.ghosts.visible=!!hint&&(hint.stamp||hint.cells.length>1)
+    if(this.ghosts.visible){
+      let used=0
+      for(let j=hint.stamp?0:1;j<hint.cells.length;j++){
+        const c=hint.cells[j]
+        mat4.makeScale(.986,.986,.986).setPosition(c.x+.5,c.y+.5,c.z+.5)
+        this.ghosts.setMatrixAt(used++,mat4)
+      }
+      this.ghosts.count=used
+      this.ghosts.instanceMatrix.needsUpdate=true
+    }
+    if(selection){
+      const {x,y,z,w,h,d,ok}=selection
+      this.outline.visible=true
+      this.outline.material.color.setHex(ok?0xaffff2:0xff4b2f)
+      this.outline.scale.set(w+.034,h+.034,d+.034)
+      this.outline.position.set(x+w/2,y+h/2,z+d/2)
+    }else if(hint){
+      this.outline.visible=true
+      this.outline.material.color.setHex(hint.ok?0xbaffef:0xff6250)
+      this.preview.material.color.setHex(hint.ok?0x38f0bd:0xff5959)
+      this.preview.position.set(hint.x+.5,hint.y+.5,hint.z+.5)
+      this.outline.position.copy(this.preview.position)
+    }else if(p.slot===4){
+      const h=sim.trace(sim.eye,sim.aimDir,sim.sandbox?16:6.5)
+      if(h?.block){
+        this.outline.visible=true;this.outline.material.color.setHex(0xffe17a)
+        this.outline.position.set(h.block.x+.5,h.block.y+.5,h.block.z+.5)
+      }
+    }
+    this.flash=Math.max(0,this.flash-d)
+    this.shake=damp(this.shake,0,17,d)
+    const shake=this.shake*s.shake
+    const uniforms=this.pal.common
+    uniforms.lampAt.value.copy(sim.eye);uniforms.lamp.value=p.lamp?.93:0
+    uniforms.flare.value=this.flash*3
+    uniforms.scan.value=sim.scanRadius
+    const field=s.fov+(p.sprint?4:0)+(p.dash>0?5*s.shake:0)
+    const zoom=1+(Math.max(1,sim.gear.zoom)-1)*p.zoom
+    const nextFov=2*Math.atan(Math.tan(PI*field/360)/zoom)*180/PI
+    cam.fov=damp(cam.fov,nextFov,22,dt)
+    cam.updateProjectionMatrix()
+    const bob=s.shake*Math.sin(p.stride*3.86)*p.walk*.027
+    cam.position.copy(sim.eye);cam.position.y+=bob
+    cam.rotation.set(p.pitch+p.recoil*.48+Math.sin(time*150)*shake*.16,-p.yaw+Math.cos(time*181)*shake*.14,p.tilt*s.shake*.53+Math.sin(time*115)*shake*.18,'YXZ')
+    cam.updateMatrixWorld()
+    this.cubeIndex=0
+    this.instances(sim,time);this.effectsStep(d)
+    this.cubes.count=this.cubeIndex
+    this.cubes.instanceMatrix.needsUpdate=true;this.cubes.instanceColor.needsUpdate=true
+    r.clear();r.render(this.scene,cam)
+    this.viewmodel.render(r,sim,d,time,s)
+  }
+}
+

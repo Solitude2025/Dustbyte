@@ -1,0 +1,13 @@
+node_modules/
+check/
+*.log
+*.tmp
+.DS_Store
+
+saves/
+*.zip
+*.mp4
+.env
+.env.*
+
+!Dustbyte-Share.mp4

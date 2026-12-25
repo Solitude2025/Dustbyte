@@ -1,0 +1,28 @@
+{
+  "name": "dustbyte",
+  "version": "1.3.5",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "node --test --experimental-test-isolation=none tests/game.test.mjs tests/controls.test.mjs tests/fragments.test.mjs tests/progression.test.mjs tests/titans.test.mjs tests/strike.test.mjs",
+    "check:input": "node tools/build.mjs --check && node tools/controls.mjs",
+    "check:progression": "node tools/build.mjs --check && node tools/progression-check.mjs",
+    "check:physics": "node tools/build.mjs --check && node tools/physics-check.mjs",
+    "build:windows": "tools\\windows.cmd",
+    "test:bundle": "node tests/bundle.mjs",
+    "preview": "node tools/preview.mjs",
+    "check": "node tools/playtest.mjs --deep --touch --stress --grove --temporary",
+    "check:release": "node tools/playtest.mjs --release --smoke",
+    "capture": "node tools/capture.mjs"
+  },
+  "dependencies": {
+    "@fontsource/fusion-pixel-12px-proportional-sc": "5.3.1",
+    "@fontsource/silkscreen": "5.2.7",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright": "1.58.2"
+  }
+}
