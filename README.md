@@ -1,9 +1,9 @@
 # Dustbyte
 a small 3D FPS game
 
-[**下载 Windows 版**](https://github.com/Solitude2025/Dustbyte/raw/refs/heads/main/Dustbyte.exe) · [**下载单文件网页版**](https://github.com/Solitude2025/Dustbyte/raw/refs/heads/main/index.html) · [**29 秒实机宣传片**](https://github.com/Solitude2025/Dustbyte/raw/refs/heads/main/Dustbyte-Share.mp4)
+[**下载完整 ZIP（含 Windows 版和宣传片）**](https://github.com/Solitude2025/Dustbyte/archive/refs/heads/main.zip) · [**下载单文件网页版**](https://github.com/Solitude2025/Dustbyte/raw/refs/heads/main/index.html) · [**29 秒实机宣传片**](https://github.com/Solitude2025/Dustbyte/blob/main/Dustbyte-Share.mp4)
 
-[![尘境突袭 · 实机预览](preview.png)](https://github.com/Solitude2025/Dustbyte/raw/refs/heads/main/Dustbyte-Share.mp4)
+[![尘境突袭 · 实机预览](preview.png)](https://github.com/Solitude2025/Dustbyte/blob/main/Dustbyte-Share.mp4)
 
 ## 尘境突袭 · DUSTBYTE 1.3.5
 
