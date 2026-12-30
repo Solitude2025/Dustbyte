@@ -1,4 +1,6 @@
 import * as T from 'three'
+import {prop,walkerGeometry,scout} from './foundry.js'
+import {creeper,frond} from './understory.js'
 import {Batch} from './mesh.js'
 import {B, BLOCKS, W, H, D, ci} from './world.js'
 import {hash,rand,TAU,clamp,mix,point} from './core.js'
@@ -67,7 +69,13 @@ export function decorationMesh(world,cx,cz,pal){
           const dx=mix(x,X,m),dy=curve(m),dz=mix(z,Z,m)
           for(let q=0;q<5;q++){
             const w=.45-.076*q,py=dy-q*.19
-            flat.quad([dx-w,py,dz,dx+w,py,dz,dx+w,py-.195,dz+.047,dx-w,py-.195,dz+.047],tint(c,1-q*.032))
+            if(world.region===2){
+              if(i>=10&&i<22)continue
+              const r=[.16,.25,.28,.25,.16][q]
+              b.box(dx,py-.08,dz,r*2,.199,r*2,q===0||q===4?0x55253f:q===2?0xffc453:0xff3211,.23)
+              continue
+            }
+            flat.quad([dx-w,py,dz,dx+w,py,dz,dx+w,py-.195,dz+.047,dx-w,py-.195,dz+.047],tint(c,1-q*.032),[-q*.039,0,-q*.039,0,-(q+1)*.039,1,-(q+1)*.039,1])
           }
         }
       }
@@ -93,28 +101,40 @@ export function decorationMesh(world,cx,cz,pal){
       continue
     }
     if(!tile&&kind!=='ladder')continue
+    if(kind==='creeper'){
+      if(!world.get(a,floor-1,k))creeper(flat,x,floor,z,s,rnd)
+      continue
+    }
+    if(kind==='frond'){
+      if(!world.get(a,floor+1,k))frond(flat,b,x,y,z,s,rnd)
+      continue
+    }
     if(kind==='stone'||kind==='tuft'||kind==='windmill'||kind==='flower'){
       if(world.get(a,Math.floor(y+.01),k))continue
     }
     if(kind==='stone'){
-      b.box(x,y+.04*s,z,(.14+rnd()*.17)*s,.09*s,.19*s,[0xb47754,0xd38f55,0xc9794c,0xe49b59][Math.floor(rnd()*4)],1,false)
+      prop(b,'Shale',x,y,z,s*(.66+.44*rnd()))
       if(rnd()>.6)b.box(x+.2*s,y+.021*s,z-.17*s,.102*s,.065*s,.11*s,0xd0814d)
     }else if(kind==='tuft'){
+      if(rnd()<.18){
+        prop(b,world.region===4?'Sapling':'Rosette',x,y,z,s,.23)
+        continue
+      }
       const c=world.region===4?(rnd()>.51?0x9fcc43:0x389949):(rnd()>.51?0xb49736:0x909436)
       for(let j=-2;j<=2;j++){
         const tipZ=z+(rnd()-.5)*s*.35,tipY=y+(.21+rnd()*.31)*s
         const dx=x+j*s*.04,tip=x+j*s*.15
         const col=tint(c,.71+rnd()*.5)
         const px=mix(dx,tip,.55),py=mix(y,tipY,.68)
-        flat.quad([dx-.04*s,y,z,dx+.04*s,y,z,px+.04*s,py,tipZ,px-.04*s,py,tipZ],col)
-        flat.quad([px-.04*s,py,tipZ,px+.04*s,py,tipZ,tip+.03*s,tipY,tipZ,tip-.03*s,tipY,tipZ],tint(col,1.23))
+        flat.quad([dx-.04*s,y,z,dx+.04*s,y,z,px+.04*s,py,tipZ,px-.04*s,py,tipZ],col,[0,0,0,0,-.083,1,-.083,1])
+        flat.quad([px-.04*s,py,tipZ,px+.04*s,py,tipZ,tip+.03*s,tipY,tipZ,tip-.03*s,tipY,tipZ],tint(col,1.23),[-.083,0,-.083,0,-.19,1,-.19,1])
       }
     }else if(kind==='flower'){
       b.box(x,y+.08,z,.39,.21,.35,0xe94431);b.box(x+.04,y+.22,z,.17,.12,.2,0xffb72e)
     }else if(kind==='windmill'){
       for(const i of [-1,1])rod(b,x+i*1.3*s,y,z,x+i*.18*s,y+6*s,z,.24*s,0x905533)
       for(let i=1;i<6;i++)b.box(x,y+i*s,z,(2.62-i*.35)*s,.18*s,.18*s,0x784830)
-      b.box(x,y+6*s,z,.93*s,.85*s,1.37*s,metal)
+      prop(b,'Dynamo',x,y+6*s,z,s)
       const a=y+6*s,Z=z+.82*s
       b.box(x,a,Z,.61*s,.61*s,.31*s,orange)
       const blades=new Batch()
@@ -128,8 +148,7 @@ export function decorationMesh(world,cx,cz,pal){
       rotor.position.set(x,a,Z);rotor.userData.rpm=.37/s
       root.add(rotor)
     }else if(kind==='aerial'){
-      b.box(x,y+.91,z,.097,1.6,.097,0x342737)
-      b.box(x,y+1.76,z,.27,.31,.27,0xff4433)
+      prop(b,'Beacon',x,y-.5,z)
     }else if(kind==='ladder'){
       if(world.get(a,y+o.height-1,k-1)!==B.grate)continue
       for(const i of [-1,1])b.box(x+i*.58,y+o.height/2,z,.11,o.height,.12,0x414757)
@@ -148,9 +167,12 @@ function object3(geo,mat){
 }
 const C={dark:0x201e30,slate:0x373b51,plate:0x6d747d,white:0xffe8bd,red:0xcb3339,hot:0xff572c}
 export function createModels(pal){
-  const geometries={}
+  const geometries={scout:walkerGeometry()}
   const parts={}
-  function save(key,b){geometries[key]=b.build()}
+  function save(key,b){
+    const geo=geometries[key]=b.build()
+    if(b.trimStart)geo.userData.trimStart=b.trimStart
+  }
   for(const kind of ['walker','heavy','drone']){
     const heavy=kind==='heavy',drone=kind==='drone'
     const main=heavy?0x883f94:drone?0xf44931:C.red,light=heavy?0xe575ff:C.hot
@@ -166,6 +188,10 @@ export function createModels(pal){
     const mask=(...p)=>{
       record(drone&&Math.abs(p[0])>.5?(p[0]<0?'leftRotor':'rightRotor'):'head',...p)
       head.box(...p)
+    }
+    const foot=(...box)=>{
+      leg.box(...box)
+      for(const side of [-1,1])record(side<0?'leftLeg':'rightLeg',side*.211+box[0],...box.slice(1))
     }
     if(!drone){
       block(0,.83,0,.52,.25,.46,C.dark)
@@ -188,10 +214,6 @@ export function createModels(pal){
           block(i*.54,1.6,.166,.32,.27,.28,ink)
           block(i*.54,1.6,.326,.15,.15,.05,light)
         }
-      }
-      const foot=(...box)=>{
-        leg.box(...box)
-        for(const side of [-1,1])record(side<0?'leftLeg':'rightLeg',side*.211,...box.slice(1))
       }
       foot(0,.46,0,.245,.48,.26,ink)
       foot(0,.326,.017,.303,.285,.32,main)
@@ -221,6 +243,37 @@ export function createModels(pal){
     mask(.31,y+.424,-.126,.043,.28,.043,ink)
     mask(.31,y+.576,-.126,.099,.1,.099,yellow)
     if(drone)mask(0,y-.322,0,.397,.167,.413,ink)
+    // Include new armor in the same wreckage parts as the shell underneath.
+    for(const mesh of [head,body,leg])mesh.trimStart=mesh.ids.length
+    const trim=heavy?0xff8aff:0xff6126
+    for(const i of [-1,1]){
+      mask(i*.355,y-.034,.374,.056,.173,.044,ink)
+      mask(i*.225,y-.095,.394,.08,.027,.012,trim,0)
+      mask(i*.217,y+.205,.338,.063,.159,.022,metal)
+      mask(i*.402,y+.088,.239,.064,.083,.081,yellow,0)
+      if(drone){
+        mask(i*.928,y+.17,.296,.245,.084,.035,ink)
+        mask(i*.928,y+.17,.321,.165,.037,.027,trim,0)
+        mask(i*.675,y+.18,.15,.12,.15,.1,metal)
+        continue
+      }
+      for(let j=0;j<3;j++){
+        block(i*.245,1.02+j*.09,.342,.087,.047,.045,ink)
+        block(i*.489,.94+j*.055,.489,.12,.025,.025,j===1?yellow:metal,0)
+        block(i*(.46+j*.054),1.225,.269,.027,.055,.021,ink)
+      }
+      block(i*.64,1.304,.21,.056,.225,.178,C.slate)
+      block(i*.64,1.31,.31,.052,.112,.032,trim,0)
+      block(i*.168,.735,.25,.069,.105,.05,ink)
+      block(i*.102,.85,.24,.108,.042,.066,metal)
+      foot(i*.124,.323,.156,.037,.22,.035,ink)
+      if(heavy)for(let j=-1;j<=1;j++)block(i*.54+j*.08,1.763,.152,.048,.064,.044,bone)
+    }
+    if(!drone){
+      block(0,.74,.254,.146,.07,.024,C.dark)
+      block(0,1.12,.394,.09,.069,.025,0xfff7af,0)
+      foot(0,.345,.164,.125,.042,.014,trim,0)
+    }
     save(kind+'Body',body); save(kind+'Head',head);save(kind+'Leg',leg)
   }
   // The destructible objective is a single, unambiguous target.
@@ -274,7 +327,8 @@ export function createModels(pal){
   orb.box(0,0,0,.36,.16,.23,0xfff6be,0);save('orb',orb)
   return {
     geometries,parts,
-    robot(kind){
+    robot(kind,detail=true){
+      if(kind==='walker'&&detail)return scout(geometries.scout,pal.guard)
       const root=new T.Group(),size=kind==='heavy'?1.29:1
       const mat=pal.plain
       root.scale.setScalar(size)

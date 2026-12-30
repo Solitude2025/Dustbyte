@@ -1,6 +1,7 @@
 import {loadGame} from './game.js'
 import {checkBlueprint} from './validation.js'
 import {SETTINGS,ACTIONS,clamp,BUILD_MAPS} from './core.js'
+import {validateLighting} from './lighting-options.js'
 const ns='dustbyte-v1:'
 const memory=new Map()
 export function read(key){
@@ -18,7 +19,7 @@ export function write(key,raw){
 // Keep the previous durable snapshot usable if the browser has room for
 // metadata but not for the new map. The latest pair is still exportable
 // from this page if a storage quota or privacy setting blocks persistence.
-function writeSnapshot(key,raw,meta){
+function writeSnapshot(key,raw,meta,protect=false){
   const info=key+'Meta'
   try{
     const previous=localStorage.getItem(ns+info)
@@ -31,6 +32,7 @@ function writeSnapshot(key,raw,meta){
     memory.delete(key);memory.delete(info)
     return true
   }catch{
+    if(protect&&read(key))return false
     memory.set(key,raw);memory.set(info,meta)
     return false
   }
@@ -44,6 +46,9 @@ export function prefs(){
     if(typeof standard==='boolean'&&typeof s[key]==='boolean')v[key]=s[key]
     if(typeof standard==='number'&&Number.isFinite(s[key]))v[key]=s[key]
   }
+  if(s.lighting===undefined&&matchMedia('(pointer: coarse)').matches)v.lighting=1
+  if(s.fluid===false)v.blood=0
+  validateLighting(v)
   v.blade=clamp(Math.round(v.blade),0,3)
   v.detail=clamp(Math.round(v.detail),0,2)
   v.fragments=clamp(Math.round(v.fragments),0,2)
@@ -76,19 +81,25 @@ export function summary(sim){
   return {time:sim.time,mode:sim.mode,region:sim.region,difficulty:sim.difficulty,kills:sim.stats.kills,wave:sim.wave.number,
     broken:sim.stats.broken,count:sim.count,built:sim.stats.built,hp:sim.p.hp,slot:sim.p.slot,saved:Date.now()}
 }
+export const manualSlots=Array.from({length:8},(_,i)=>'slot'+(i+1))
 export function slots(){
-  return ['auto0','auto1','auto2','slot1','slot2','slot3','backup'].map(key=>{
+  return ['auto0','auto1','auto2','backup',...manualSlots].map(key=>{
     try{
       const meta=JSON.parse(read(key+'Meta'))
       if(meta&&[0,1,2].includes(meta.mode)&&BUILD_MAPS.includes(meta.region)&&
         ['time','saved','built','count','wave'].every(k=>Number.isFinite(meta[k]))&&read(key))return {key,meta,temporary:memory.has(key)||memory.has(key+'Meta')}
     }catch{}
-    return {key,meta:null}
+    return {key,meta:null,occupied:!!read(key)}
   })
 }
 export function storeSave(sim,key='auto'+sim.mode){
   if(sim.status!=='playing'||sim.trial)return false
   return writeSnapshot(key,sim.save(),JSON.stringify(summary(sim)))
+}
+export function storeImport(game,key,expected){
+  if(!manualSlots.includes(key)||game.status!=='playing'||game.trial||read(key)!==expected)return false
+  const ok=writeSnapshot(key,game.save(),JSON.stringify(summary(game)),true)
+  return ok?'saved':expected?false:'temporary'
 }
 export function backup(key){
   if(!read(key))return true

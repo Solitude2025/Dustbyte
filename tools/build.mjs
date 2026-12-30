@@ -4,15 +4,19 @@ import {fileURLToPath} from 'node:url'
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 const read = path => readFile(path, 'utf8')
 const check = process.argv.includes('--check')
-const script=process.argv.includes('--from-cli')?
+const bundle=process.argv.includes('--from-cli')?
   await read(check?'check/test.js':'check/release.js'):(await build({
   entryPoints:['src/main.js'], bundle:true, write:false, minify:true, target:'es2020',
   format:'iife', legalComments:'none', define:{__CHECK__:String(check)}
 })).outputFiles[0].text
+const rain=(await readFile('assets/rain-thunder.mp3')).toString('base64')
+if(!bundle.includes('__DUSTBYTE_RAIN_MP3__'))throw Error('Missing rain audio')
+const script=bundle.replace('__DUSTBYTE_RAIN_MP3__',rain)
 if(script.includes('window.dev=')!==check)throw Error('Unexpected build variant')
 let css = await read('src/ui.css')
 css=css.replace('url("regions.png")','url("data:image/png;base64,'+(await readFile('src/regions.png')).toString('base64')+'")')
 let licenses = await read('node_modules/three/LICENSE')
+licenses += '\nRain and thunder by Caesar, public domain. https://commons.wikimedia.org/wiki/File:Rain_and_thunder.ogg\n'
 for (const [project,weight,alias] of [['fusion-pixel-12px-proportional-sc',400,'Pixel'],['silkscreen',700,'Digits']]) {
   const folder = 'node_modules/@fontsource/' + project
   licenses += '\n\n' + project + '\n' + await read(folder+'/LICENSE')

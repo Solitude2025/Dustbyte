@@ -1,3 +1,4 @@
+import {districts} from './districts.js'
 import {hash,clamp,flat,point,TAU,PI} from './core.js'
 import {surface,blend,tint,css} from './textures.js'
 import {W,D,B,FLOOR,BLOCKS} from './world.js'
@@ -35,7 +36,7 @@ export class Radar{
     if(info&&this.tile===sim.w&&sim.w.rev===this.rev&&performance.now()-info<75)return
     this.cache[canvas.id]=performance.now()
     this.update(sim.w)
-    const span=big?W:53,s=L/span,origin=big?{x:64,z:64}:p
+    const span=big?W:53,s=L/span,origin=big?{x:W/2,z:D/2}:p
     const pos=(v,k)=>Math.round(N+(v-origin[k])*s)
     const rect=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
     const text=(t,x,y,col,size=14)=>{
@@ -58,14 +59,17 @@ export class Radar{
       rect(0,pos(i,'z'),L,1,'#faf5dd29')
     }
     if(big){
-      for(let j=0;j<8;j++){
-        text(String.fromCharCode(65+j),j*64+32,10,cream,16)
-        text(String(j+1),10,j*64+32,cream,16)
+      for(let j=0;j<W/16;j++){
+        text(String.fromCharCode(65+j),(16*j+8)*s,10,cream,16)
+        text(String(j+1),10,(16*j+8)*s,cream,16)
       }
       const landmarks=sim.region===6?[['钟楼',64,54],['西市',24,36],['冰渠',43,84],['东仓',103,40],['南桥',64,91],['停机坪',64,15]]:
         sim.region===5?[['装配区',64,58],['风塔',23,42],['高架廊桥',64,86],['停机坪',64,15],['冷却站',103,49],['南站',64,109]]:
         sim.region===4?[['太阳神殿',64,81],['沉庭',23,31],['悬桥',52,53],['停机坪',64,15],['花园',105,28],['南门',64,99]]:
         [['物资仓库',48,76],['水塔',83,66],['矿井',38,46],['停机坪',64,15],['南哨站',64,104],['东部营地',97,78]]
+      if(sim.w.layout===2&&sim.region===1)landmarks[0]=['采坑',52,91]
+      if(sim.w.layout===2&&sim.region===2)landmarks[0]=['潮渠',52,91]
+      districts[sim.region].forEach((label,i)=>landmarks.push([label,...[[154,43],[32,157],[166,167]][i]]))
       if(sim.region!==3&&site===-1)for(const [label,x,z] of landmarks){
         if(sim.trial&&sim.mode===0&&label==='停机坪')continue
         const X=pos(x,'x'),Z=pos(z,'z')

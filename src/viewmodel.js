@@ -1,5 +1,9 @@
 import * as T from 'three'
+import {options} from './lighting-options.js'
+import {mask} from './combat-fx.js'
 import {BladeRig} from './blades.js'
+import {reloadRig} from './gauntlet.js'
+import {mount,lightKit} from './kit.js'
 import {Batch} from './mesh.js'
 import {tint,blend} from './textures.js'
 import {mix,clamp,rand,TAU,damp,PI} from './core.js'
@@ -11,8 +15,45 @@ const black=0x141825,deep=0x1e2333,coal=0x30384a,steel=0x4a5669,edge=0x788696,
   aqua=0x50f8f7,glow=0xbafffc,blue=0x13869d,red=0xff4437,
   leather=0x754336,glove=0x3c2b32,cloth=0x1c404c
 
+// A cluster of stepped jets in barrel coordinates. The base stays anchored
+// while the hot core and individual tongues stretch and collapse.
+function muzzleJet(color,R){
+  const b=new Batch()
+  for(let ray=0;ray<12;ray++){
+    const a=ray*2.4,reach=ray===0?0:4.6+R()*7.7
+    const length=ray===0?21:4.5+R()*11,steps=ray===0?8:5
+    for(let j=0;j<steps;j++){
+      const t=(j+.5)/steps,r=reach*t
+      const w=(ray===0?4.8:1.35+R()*1.8)*(1.14-.85*t)
+      b.box(Math.cos(a)*r,Math.sin(a)*r,-t*length,w,w,length/steps*1.17,
+        j<2||ray===0&&j<6?0xfff9ce:color,.55)
+    }
+  }
+  return b.mesh(new T.ShaderMaterial({...mask,transparent:true,depthWrite:false,
+    uniforms:{pulse:{value:0},angle:{value:0}},
+    vertexShader:`
+      attribute vec3 pigment;
+      uniform float pulse,angle;
+      varying vec3 heat;
+      void main(){
+        vec3 p=position;
+        float t=clamp(-p.z/21.,0.,1.);
+        float flicker=sin(floor(p.z*.32)+angle+9.*pulse);
+        p.xy*=.86+.22*flicker*t;
+        p.z*=.58+.52*pulse+.12*flicker;
+        heat=pigment*(1.14-.26*t);
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+      }`,
+    fragmentShader:`
+      varying vec3 heat;
+      uniform float pulse;
+      void main(){gl_FragColor=vec4(heat,smoothstep(0.,.46,pulse)*.88);}
+    `}))
+}
+
 export function armModel(id,mat){
-  const b=new Batch(),R=rand(188+id)
+  let b=new Batch(),supportHand
+  const R=rand(188+id)
   const box=(x,y,z,w,h,l,c,sh=1.14)=>{b.box(x,y,z,w,h,l,c,sh)}
   // Jagged edges and broad chamfers survive nearest-neighbor scaling.
   const shell=(x,y,z,w,h,l,c,s=.85)=>{
@@ -114,32 +155,22 @@ export function armModel(id,mat){
   let sightY=7.15,tip=-39
   if(id===0){
     // Amber pulse carbine with a cyan cell bank, top bridge and floating reflex frame.
-    barrel(0,.49,-32.4,12.34,3.93)
-    shell(0,.49,-34.3,4.66,4.66,1,orange,.54)
-    casing(0,-.02,-22.1,7.59,6.67,14.13,deep)
-    casing(0,.11,-27.3,8.18,7.09,3.83,orange)
-    casing(0,.32,-19.76,8.23,6.78,8.75,orange)
     stripe(0,3.88,-19.76,4.32,7.42,deep)
     teeth(0,4.08,-26.67,8,1.16,3.71,coal)
     side(-4.43,.58,-19.85,2.51,7.19,shade)
     vents(-4.58,.54,-22.13,4)
     for(let j=0;j<2;j++)shell(0,.25,-15+j*1.08,8.48,7.49,.78,j?black:steel,.8)
-    casing(0,-.18,-4.8,8.44,8.61,18.9,coal,1)
+
     box(-4.43,-1.11,-5.95,.64,4.89,15.34,deep)
-    casing(0,1.54,-5.25,9.23,5.55,15.92,orange,.74)
     box(-4.912,.08,-6.58,.46,3,11.75,shade)
     side(-5.14,.29,-6.48,2.46,10.81,black)
     side(-5.29,.35,-6.65,1.73,9.85,blue)
-    for(let j=0;j<5;j++){
-      side(-5.44,.37,-10.62+j*1.976,1.28,1.44,aqua)
-      side(-5.55,.71,-10.62+j*1.976,.32,1.4,glow)
-    }
     side(-4.87,2.13,-6.93,.51,10.68,0xffc759)
     side(-4.88,2.46,-7.42,.34,8.29,amber)
     for(let j=0;j<3;j++)for(let i=0;i<4;i++)
       side(-4.965,1.86+i*.37,-11.51+j*1.52-i*.17,.39,.79,white)
     nut(-5,2.36,1.25);nut(-5,2.36,-1.14)
-    scratches(0,4.52,-5.73,9.4,14.6,2.78,0xffce61,0xd95720,38)
+    scratches(0,4.52,-5.73,9.4,14.6,2.78,0xffce61,0xd95720,12)
     // Stock, spine and beveled rear display.
     casing(.12,-.64,6.84,8.83,7.63,8.31,deep,.91)
     casing(0,1.41,5.69,9.71,5.67,6.43,steel,1.04)
@@ -147,8 +178,6 @@ export function armModel(id,mat){
     shell(0,1.59,8.87,8.15,4.58,1.32,black,.57)
     screen(0,1.88,9.61,5.18,2.64)
     for(const i of [-1,1])back(i*3.39,1.76,9.69,.63,.91,edge)
-    shell(0,-1.52,11.78,8.53,5.41,6.66,coal,.9)
-    casing(0,4.55,-3.4,5.39,1.08,18.53,black,.41)
     teeth(0,5.09,-11.44,12,1.37,4.89,steel)
     sightY=sight(-3.49,5.76,5.68,4.71,amber)
     // Front post is lower than the rear frame so the center remains unobstructed.
@@ -157,7 +186,12 @@ export function armModel(id,mat){
     side(-5.18,-2.18,-1.47,.26,4.84,edge)
     side(-5.01,2.05,5.56,2.54,2.98,deep)
     for(let j=0;j<3;j++)side(-5.144,1.36+j*.67,5.56,.36,2.14,steel)
-    support(-18.1,8.2);trigger()
+    trigger()
+    const gun=b
+    b=new Batch()
+    support(-18.1,8.2)
+    supportHand=b.mesh(mat)
+    b=gun
   }else if(id===1){
     tip=-32
     for(const i of [-1,1]){
@@ -237,6 +271,9 @@ export function armModel(id,mat){
   }
   const root=new T.Group(),mesh=b.mesh(mat)
   root.add(mesh)
+  const sockets=id===0?mount(root,'rifle'):{}
+  if(supportHand)root.add(supportHand)
+  const reload=supportHand?reloadRig(sockets.Magazine,supportHand):null
   const flashB=new Batch(),color=[aqua,amber,0x95f6ff,orange,amber,0x52eeab][id]
   for(let j=0;j<13;j++){
     const a=R()*TAU,rad=j<5?1:3+R()*3
@@ -245,8 +282,12 @@ export function armModel(id,mat){
   flashB.box(0,0,-3.71,4.3,4.3,7.5,0xfffbcc,0)
   const flash=flashB.mesh(mat)
   flash.position.set(0,.39,tip)
+  if(sockets.Muzzle)flash.position.copy(sockets.Muzzle.position)
   root.add(flash)
-  return {root,flash,sightY,tip,mesh}
+  const jet=muzzleJet(color,R)
+  jet.position.copy(flash.position)
+  root.add(jet)
+  return {root,flash,jet,sightY,tip,mesh,sockets,reload}
 }
 function grenadeRig(mat){
   const root=new T.Group(),body=new Batch(),hand=new Batch(),leds=[]
@@ -300,21 +341,45 @@ export class Viewmodel {
       vertexShader:`
         attribute vec3 pigment;
         varying vec3 c;
+        varying vec3 pos;
+        varying vec2 face;
         uniform float pulse;
         uniform vec3 ambient;
         void main(){
           vec3 emission = vec3(.45,.33,.095)*pulse*clamp(-position.z/30.,0.,1.);
           c=pigment*ambient+emission;
+          pos=position;
+          face=uv;
           gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
         }`,
-      fragmentShader:'varying vec3 c;void main(){gl_FragColor=vec4(c,1.);}',
-      uniforms:{pulse:{value:0},ambient:{value:new T.Vector3(1,1,1)}}
+      fragmentShader:`
+        uniform float finish;
+        uniform vec3 bounce;
+        varying vec3 c;
+        varying vec3 pos;
+        varying vec2 face;
+        void main(){
+          vec2 e=min(face,1.-face)/max(fwidth(face),vec2(.001));
+          float bevel=1.-smoothstep(.4,1.7,min(e.x,e.y));
+          vec3 cells=floor(pos*3.);
+          float grain=fract(dot(cells,vec3(.83,.46,.074)));
+          vec3 metal=vec3(.034,.043,.057)*bevel+.009*(grain-.5);
+          float edge=1.-smoothstep(0.,.75,abs(face.y-.94)*7.);
+          vec3 col=c+finish*(metal+edge*vec3(.012,.024,.031)+(c-.39)*.13);
+          col+=bounce*(.24+.22*bevel+.43*clamp(-pos.z/29.,0.,1.));
+          gl_FragColor=vec4(col,1.);
+        }`,
+
+      uniforms:{finish:{value:0},bounce:{value:new T.Vector3()},pulse:{value:0},ambient:{value:new T.Vector3(1,1,1)}}
     })
     this.grenade=grenadeRig(this.mat)
     this.scene.add(this.grenade.root)
     this.blades=new BladeRig(this.scene,this.mat)
     this.frames=Array.from({length:6},(_,j)=>armModel(j,this.mat))
     for(const a of this.frames)this.scene.add(a.root)
+    this.echo=new T.Mesh(this.frames[0].mesh.geometry,new T.MeshBasicMaterial({...mask,color:0x53cfff,transparent:true,opacity:0,depthWrite:false,blending:T.AdditiveBlending}))
+    this.scene.add(this.echo)
+    this.echo.visible=false;this.random=rand(342)
     this.last=0;this.swayX=0;this.swayY=0;this.aimX=0;this.aimY=0
   }
   resize(ratio){
@@ -326,13 +391,42 @@ export class Viewmodel {
     this.aimX=clamp(this.aimX+dx*.042,-1.6,1.6)
     this.aimY=clamp(this.aimY+dy*.038,-1.3,1.3)
   }
-  render(renderer,sim,dt,clock,settings){
+  render(renderer,light){
+    const u=this.mat.uniforms,env=light.view.pal.common
+    const bounce=u.bounce.value.set(0,0,0)
+    for(let i=0;i<env.localCount.value;i++){
+      const src=env.sources.value[i],c=env.radiance.value[i]
+      const d=light.view.cam.position.distanceTo(src)
+      const gain=Math.max(0,1.-d*src.w)**2*.29
+      bounce.x+=gain*c.x;bounce.y+=gain*c.y;bounce.z+=gain*c.z
+    }
+    bounce.clampScalar(0,.38)
+    lightKit(this.mat)
+    if(!this.hidden){
+      renderer.clearDepth()
+      renderer.render(this.scene,this.camera)
+    }
+  }
+  afterimage(source,p,fx){
+    const e=this.echo
+    e.geometry=source.geometry??this.frames[p.slot].mesh.geometry;e.visible=true
+    e.position.copy(source.position)
+    e.position.x-=(Math.cos(p.yaw)*p.vx+Math.sin(p.yaw)*p.vz)*.155
+    e.position.z-=(-Math.sin(p.yaw)*p.vx+Math.cos(p.yaw)*p.vz)*.18
+    e.position.y-=.8
+    e.rotation.copy(source.rotation);e.scale.copy(source.scale)
+    e.material.opacity=this.after*fx*.62
+  }
+  pose(sim,dt,clock,settings){
     const {p}=sim,k=p.slot,zoom=p.zoom,m=1-zoom,aspect=this.camera.aspect
     const v=this.frames[k],obj=v?.root
     for(const f of this.frames)f.root.visible=f===v
     this.grenade.root.visible=k===7
     if(k!==7)this.hold=0
-    if(p.slot===2&&zoom>.71)return
+    this.mat.uniforms.finish.value=options(settings).finish/100
+    this.echo.visible=false
+    this.hidden=p.slot===2&&zoom>.71
+    if(this.hidden)return
     const shake=settings.shake
     const stride=p.stride*1.93
     this.aimX=damp(this.aimX,0,11,dt);this.aimY=damp(this.aimY,0,11,dt)
@@ -340,7 +434,14 @@ export class Viewmodel {
     this.swayY=damp(this.swayY,this.aimY,13,dt)
     const side=shake*(p.walk*Math.sin(stride)*.78-this.swayX+Math.sin(clock*1.53)*.095)
     const up=shake*(p.walk*Math.sin(stride*2)*.32+this.swayY+Math.sin(clock*2.49)*.124-p.land*5)
-    this.blades.update(k===6?settings.blade??0:-1,sim,clock,aspect,side,up)
+    this.blades.update(k===6?settings.blade??0:-1,sim,clock,aspect,side,up,options(settings).tracer*.01)
+    const fx=options(settings).tracer*.01*shake
+    if(p.dash>0)this.after=.19
+    else this.after=Math.max(0,(this.after||0)-dt)
+    if(fx&&this.after&&k===6){
+      const a=this.blades.sets[settings.blade??0][0]
+      this.afterimage(a.sleeve,p,fx)
+    }
     if(k===7){
       const {root,shell,leds,ring}=this.grenade
       this.hold=damp(this.hold||0,sim.primed?1:0,20,dt)
@@ -360,7 +461,6 @@ export class Viewmodel {
     if(k===6||k===7){
       this.mat.uniforms.pulse.value=0
       this.mat.uniforms.ambient.value.set(1,1,1)
-      renderer.clearDepth();renderer.render(this.scene,this.camera)
       return
     }
     const swap=Math.sin(Math.min(1,p.swap/.215)*PI*.5)
@@ -377,21 +477,46 @@ export class Viewmodel {
     obj.rotation.y=m*(.207+.01*side-.063*low)+charge*.57+swap*.11-hand*.12
     obj.rotation.x=m*(.049+up*.009)+p.kick*.059-charge*.18-swap*.37+hand*.17
     obj.rotation.z=m*(-.038+p.tilt*.6+side*.009)+charge*.78+hand*.41
+    if(v.reload){
+      // Roll the well towards the support hand and keep the feed stroke in frame.
+      obj.position.x+=charge*4.4
+      obj.position.y+=charge*10.1
+      obj.position.z-=charge*7.4
+      obj.rotation.z-=charge*1.65
+      obj.rotation.x+=charge*.13
+    }
     if(sim.inspect){
       const u=1-sim.inspect/1.85,s=Math.sin(u*PI)**.7
       obj.position.x-=s*9;obj.position.z-=s*6;obj.position.y+=s*6
       obj.rotation.y+=s*(.93+.26*Math.sin(u*TAU))
       obj.rotation.z+=s*Math.cos(u*TAU)*.57
     }
-    v.flash.visible=p.flash>0
+    if(this.after&&fx)this.afterimage(obj,p,fx)
+    if(v.reload)v.reload(p.reload>0?1-p.reload/p.reloadTotal:0)
+    if(p.flash>(this.previousFlash||0)){
+      v.seed=this.random()*TAU
+      v.reach=.82+this.random()*.38
+    }
+    this.previousFlash=p.flash
+    const intensity=options(settings).tracer*.01
+    v.flash.visible=p.flash>0&&settings.lighting===0
+    v.jet.visible=p.flash>0&&intensity>0
+    if(v.jet.visible){
+      const pulse=clamp(p.flash/(k>=4?.045:.068),0,1)
+      const spin=clock*13+(v.seed||0)
+      v.jet.material.uniforms.pulse.value=pulse
+      v.jet.material.uniforms.angle.value=spin
+      v.jet.rotation.z=spin
+      v.jet.scale.setScalar((k===1?1.31:k>=4?.61:1.1)*(.71+.38*pulse)*mix(1,.32,zoom)*intensity)
+      v.jet.scale.z*=v.reach||1
+    }
     v.flash.rotation.z=clock*23.3
     v.flash.scale.setScalar((k===1?1.48:k>=4?.64:.91)*(.7+p.flash*6)*mix(1,.42,zoom))
-    this.mat.uniforms.pulse.value=p.flash*11
+    this.mat.uniforms.pulse.value=p.flash*11*(settings.lighting===0?1:intensity)
     const shadow=sim.w.top(p.x,p.z)>p.y+p.eye+.05
     const scale=shadow&&!p.lamp?.77:1
     const night=sim.region===2&&!p.lamp
     this.mat.uniforms.ambient.value.set(scale*(night?.77:1),scale*(night?.83:1),scale*(night?1.03:1))
-    renderer.clearDepth();renderer.render(this.scene,this.camera)
   }
 }
 

@@ -1,7 +1,13 @@
 import * as T from 'three'
+import {Lighting,caster} from './lighting.js'
+import {nightPort} from './night-port.js'
+import {weatherSystem} from './weather.js'
+import {drift} from './scenery.js'
+import {CombatFX,mask} from './combat-fx.js'
+import {options} from './lighting-options.js'
 import {direction,dist,point,plus,clamp,mix,rand,TAU,PI,damp,GEAR} from './core.js'
 import {BLOCKS,B,W,D,H,CHUNK,ci} from './world.js'
-import {terrainMesh,createSky,makePalette,Batch} from './mesh.js'
+import {terrainMesh,detailBuffer,createSky,makePalette,Batch} from './mesh.js'
 import {decorationMesh,createModels} from './models.js'
 import {Viewmodel} from './viewmodel.js'
 import {FallingPieces} from './debris.js'
@@ -33,10 +39,11 @@ export class Renderer {
   constructor(canvas,settings){
     this.canvas=canvas
     this.settings=settings
-    this.renderer=new T.WebGLRenderer({canvas,antialias:false,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})
+    this.renderer=new T.WebGLRenderer({canvas,antialias:false,stencil:true,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})
     this.renderer.autoClear=false
     this.renderer.info.autoReset=false
-    this.cam=new T.PerspectiveCamera(settings.fov,16/9,.032,248)
+    this.cam=new T.PerspectiveCamera(settings.fov,16/9,.032,358)
+    this.cam.layers.enable(2)
     this.cam.rotation.order='YXZ'
     this.viewmodel=new Viewmodel()
     this.effects=[];this.clock=0;this.shake=0;this.flash=0;this.region=-1
@@ -55,6 +62,9 @@ export class Renderer {
     this.viewmodel.resize(w/h)
   }
   clearEffects(){
+    this.fx?.clear()
+    this.light?.clear()
+    this.sparks=0
     this.shake=0;this.flash=0;this.effects.length=0
     this.falling?.clear()
     this.fragments?.clear()
@@ -65,13 +75,16 @@ export class Renderer {
   }
   disposeWorld(){
     if(!this.scene)return
+    this.light.dispose()
+    this.pal.common.reflected.value=null
+    this.pal.common.solarDepth.value=null
     this.fragments.dispose()
     const mats=new Set(),geo=new Set(),textures=new Set()
     this.scene.traverse(o=>{
       if(o.geometry)geo.add(o.geometry)
       if(o.material)mats.add(o.material)
     })
-    for(const key of ['ground','glass','plain','decals'])mats.add(this.pal[key])
+    for(const key of ['ground','glass','plain','decals','guard','hurt'])mats.add(this.pal[key])
     mats.add(this.hurtMat)
     for(const mat of mats){
       if(mat.uniforms)for(const u of Object.values(mat.uniforms))if(u.value?.isTexture)textures.add(u.value)
@@ -79,6 +92,7 @@ export class Renderer {
     }
     for(const t of textures)t.dispose()
     for(const g of geo)g.dispose()
+    for(const actor of this.actors.values())actor.dispose?.()
     this.models.dispose()
     this.cubes.dispose()
     this.blobs.dispose()
@@ -91,19 +105,24 @@ export class Renderer {
     this.scene=new T.Scene()
     this.pal=makePalette(this.region)
     this.falling=new FallingPieces(this.scene,sim.w,this.pal)
-    this.scene.add(createSky(this.region))
+    this.light=new Lighting(this)
+    this.fx=new CombatFX(this)
+    this.port=this.region===2?nightPort(this.scene):null
+    this.weather=weatherSystem(this)
+    this.drift=drift(this.scene,this.region,this.pal.common.weather,this.weather.roof)
+    this.scene.add(createSky(this.region,this.pal.common.sunShift,this.pal.common))
     this.chunks=new Map()
     this.decor=new Map()
     this.rotors=new Set()
     this.stacks=sim.w.decor.filter(o=>o.kind==='smoke')
+    this.detailed=null
     this.models=createModels(this.pal)
     this.fragments=new FragmentView(this.scene,sim.w,this.models,this.settings,this.pal,(name,at)=>{
       if(this.impactSounds.length<5&&!this.impactSounds.some(v=>v.name===name))this.impactSounds.push({name,at:point(at.x,at.y,at.z)})
     })
     this.actors=new Map()
     this.static=new Map()
-    this.hurtMat=this.pal.make(this.pal.blank)
-    this.hurtMat.fragmentShader=this.hurtMat.fragmentShader.replace('vec3 base=texel.rgb*vTint;','vec3 base=mix(vTint,vec3(1.,.83,.6),.7);')
+    this.hurtMat=this.pal.hurt
     this.shape=new T.BoxGeometry(1,1,1)
     this.outline=new T.LineSegments(new T.EdgesGeometry(this.shape),new T.LineBasicMaterial({color:0x7fffe5,transparent:true,opacity:.96,depthWrite:false}))
     this.preview=new T.Mesh(this.shape,plain(0x5deeba,.24,false))
@@ -119,13 +138,19 @@ export class Renderer {
     this.cubes.instanceMatrix.setUsage(T.DynamicDrawUsage)
     this.cubes.setColorAt(0,new T.Color(1,1,1))
     this.scene.add(this.cubes)
+    for(const m of [this.fragments.batch,this.cubes]){
+      m.renderOrder=2
+      Object.assign(m.material,mask)
+    }
     this.trails=Array.from({length:38},()=>{
       const m=new T.Mesh(this.shape,plain(0xffd778,.92,false))
+      Object.assign(m.material,mask)
       m.visible=false;m.renderOrder=3;this.scene.add(m);return m
     })
     const torus=new T.TorusGeometry(1,.039,5,24)
     this.rings=Array.from({length:10},()=>{
       const m=new T.Mesh(torus,plain(0xffe569,.85,false))
+      Object.assign(m.material,mask)
       m.visible=false;m.renderOrder=3;this.scene.add(m);return m
     })
     this.blobs=new T.InstancedMesh(this.shape,plain(0x3f2332,.32,false),180)
@@ -144,12 +169,14 @@ export class Renderer {
       const glow=new T.Mesh(this.shape,plain(0xff3542,.18,false))
       m.position.set(t.x,t.y,t.z);beam.position.set(t.x,t.y+10,t.z)
       beam.scale.set(.226,13,.226);glow.position.copy(beam.position);glow.scale.set(.65,13,.65)
+      caster(m)
       this.scene.add(m,beam,glow);this.static.set(t,{m,beam,glow})
     }
     this.exitBeam=new T.Mesh(this.shape,plain(0x24ffd0,.34,false))
     this.exitBeam.position.set(sim.exit.x,sim.exit.y+12,sim.exit.z)
     this.exitBeam.scale.set(1.74,24,1.74)
     this.scene.add(this.exitBeam)
+    this.warmed=false
   }
   refreshChunk(j){
     const w=this.world,x=j%(W>>4),z=Math.floor(j/(W>>4))
@@ -158,9 +185,17 @@ export class Renderer {
       this.scene.remove(prev);freeGeometry(prev)
     }
     const obj=new T.Group()
-    const batch=new Batch()
-    const terrain=new T.Mesh(terrainMesh(w,x,z,batch),this.pal.ground)
+    const batch=new Batch(),details=detailBuffer()
+    const terrain=new T.Mesh(terrainMesh(w,x,z,batch,details),this.pal.ground)
+    if(details.count){
+      const props=new T.Mesh(details.finish(),this.pal.plain)
+      props.visible=!!this.detailed
+      obj.userData.props=props;obj.add(props)
+    }
     if(batch.ids.length)obj.add(batch.mesh(this.pal.glass))
+    this.pal.bounce.replace(j,terrain.geometry.userData.emitters)
+    obj.userData.ice=terrain.geometry.userData.ice
+    caster(terrain)
     obj.add(terrain)
     this.chunks.set(j,obj);this.scene.add(obj)
   }
@@ -171,12 +206,14 @@ export class Renderer {
       this.scene.remove(prev);freeGeometry(prev)
     }
     const next=decorationMesh(this.world,j%(W>>4),Math.floor(j/(W>>4)),this.pal)
+    caster(next)
     for(const m of next.children)if(m.userData.rpm)this.rotors.add(m)
     this.decor.set(j,next);this.scene.add(next)
   }
   edits(){
     const w=this.world
     if(!w.dirty.size&&!w.dirtyDecor.size)return
+    this.weather.roof.needsUpdate=true
     // Update actual cuts before neighbours whose indirect lighting changed.
     // Bound deferred shading work during a chain reaction. World collision,
     // ray tests and undo operate on the new voxels immediately.
@@ -221,8 +258,30 @@ export class Renderer {
     v3.applyMatrix4(this.cam.projectionMatrix)
     return {x:(v3.x*.5+.5)*this.width,y:(.5-v3.y*.5)*this.height,depth,visible:depth>.1&&Math.abs(v3.x)<1&&Math.abs(v3.y)<1}
   }
+  burst(at,count,speed,size,life,color,dir){
+    const density=options(this.settings).sparks
+    const n=Math.min(Math.ceil(count*density/100),Math.ceil(1.6*density)-this.sparks,900-this.effects.length)
+    for(let i=0;i<n;i++){
+      const ttl=life*(.45+.55*Math.random())
+      const random=()=>speed*(Math.random()-.5)
+      this.effects.push({kind:'cube',spark:true,...at,ttl,life:ttl,size:size*(.6+Math.random()*.8),
+        vx:random()+(dir?.x||0)*speed*.55,vy:random()+speed*.24+(dir?.y||0)*speed*.55,
+        vz:random()+(dir?.z||0)*speed*.55,angle:Math.random()*6.28,c:i%3?color:0xfff6bc})
+      this.sparks++
+    }
+  }
   effect(e){
     switch(e.kind){
+      case 'slashFX':this.fx.slash(e);break
+      case 'muzzle':{
+        const p=this.sim.p,at=plus(e.from,e.dir,.84)
+        at.x+=Math.cos(p.yaw)*.31*(1-p.zoom)
+        at.z+=Math.sin(p.yaw)*.31*(1-p.zoom)
+        at.y-=.19-.15*p.zoom
+        this.fx.pending.push(e)
+        this.burst(at,9,2.6,.008,.135,e.color,e.dir)
+        break
+      }
       case 'tumble':
         if(this.settings.fragments!==0)this.falling.add(e.cells,this.sim.eye)
         break
@@ -238,8 +297,13 @@ export class Renderer {
         }
         break
       }
-      case 'spray':case 'fracture':case 'wreck':case 'rupture':this.fragments.enqueue(e,this.sim.eye);break
+      case 'wreck':case 'rupture':
+        this.fx.explosion(e.at,e.kind==='rupture'?2.4:1.33,true)
+        this.light.flash(e.at,0xff6021,4.6,1.6,.21)
+        this.fragments.enqueue(e,this.sim.eye);break
+      case 'spray':case 'fracture':this.fragments.enqueue(e,this.sim.eye);break
       case 'clearFall':
+        this.fx.clear();this.light.clear();this.sparks=0
         this.falling.clear();this.fragments.clear()
         this.effects=this.effects.filter(item=>item.kind!=='cube'&&item.kind!=='ring')
         for(const m of this.rings)m.visible=false
@@ -247,7 +311,8 @@ export class Renderer {
         this.impactSounds.length=0
         break
       case 'puff':{
-        const n=Math.min(e.n,800-this.effects.length)
+        const mult=this.settings.lighting===0?1:options(this.settings).sparks*.01*(e.scale>.15?.52:1)
+        const n=Math.min(Math.ceil(mult*e.n),800-this.effects.length)
         for(let i=0;i<n;i++){
           const size=e.scale*(.39+Math.random()*.84)
           const t=.22+Math.random()*.55
@@ -258,17 +323,28 @@ export class Renderer {
       }
       case 'shake':this.shake=Math.max(this.shake,e.amount);break
       case 'blast':{
+        this.light.flash(e.at,0xff721c,e.r*2.6,2.2,.47)
+        this.fx.explosion(e.at,e.r)
+        this.burst(e.at,64,15,.063,.61,0xff9626)
         this.fragments.blast(e.at,e.r)
-        const m=this.rings.find(m=>!m.visible)
+        const m=(this.settings.lighting===0||options(this.settings).tracer)&&this.rings.find(m=>!m.visible)
         if(m){
           m.visible=true;m.position.copy(e.at);m.rotation.x=-PI*.5;m.rotation.z=Math.random()
           this.effects.push({kind:'ring',ttl:.36,r:e.r,mesh:m})
         }
-        this.flash=.39
+        this.flash=.39*(this.settings.lighting===0?1:options(this.settings).tracer*.01)
         this.pal.common.flareAt.value.copy(e.at)
         break
       }
       case 'beam':{
+        if(e.hit){
+          const at=plus(e.to,e.dir,-.075)
+          this.fx.impact(e)
+          this.burst(at,7,4.8,.026,.28,0xffc450)
+          if(options(this.settings).lights>=2)this.light.flash(at,e.color,2.5,.86,.12)
+        }
+        if(options(this.settings).tracer){this.fx.pending.push(e);break}
+        if(this.settings.lighting!==0)break
         const mesh=this.trails.find(m=>!m.visible)
         if(!mesh)break
         const p=this.sim.p,zoom=p.zoom
@@ -301,7 +377,7 @@ export class Renderer {
     this.fragments.update(dt)
     this.effects=this.effects.filter(e=>{
       e.ttl-=dt
-      if(e.ttl<=0){if(e.mesh)e.mesh.visible=false;return false}
+      if(e.ttl<=0){if(e.spark)this.sparks--;if(e.mesh)e.mesh.visible=false;return false}
       if(e.kind==='cube'){
         e.vy-=dt*12;e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt
         if(world.get(Math.floor(e.x),Math.floor(e.y),Math.floor(e.z))){
@@ -323,6 +399,22 @@ export class Renderer {
     })
   }
   instances(sim,clock){
+    const detailed=options(this.settings).finish>0
+    if(this.detailed!==detailed){
+      this.detailed=detailed
+      for(const e of sim.units)if(e.kind==='walker'){
+        const old=this.actors.get(e.id)
+        if(old){old.dispose?.();this.scene.remove(old.root);this.actors.delete(e.id)}
+      }
+      if(!detailed)for(const {userData} of this.chunks.values())if(userData.props)userData.props.visible=false
+      for(const geo of Object.values(this.models.geometries)){
+        if(geo.userData.trimStart)geo.setDrawRange(0,detailed?Infinity:geo.userData.trimStart)
+      }
+    }
+    if(detailed)for(const {userData} of this.chunks.values()){
+      const m=userData.props
+      if(m)m.visible=m.geometry.boundingSphere.center.distanceToSquared(this.cam.position)<56*56
+    }
     let slot=0
     const used=new Set()
     for(const m of this.rotors)m.rotation.z=clock*m.userData.rpm
@@ -330,7 +422,7 @@ export class Renderer {
       if(sim.w.get(Math.floor(s.x),Math.floor(s.y),Math.floor(s.z))!==B.signal)continue
       for(let i=0;i<10;i++){
         const u=((clock*.19+i*.1+s.x*.1)%1),a=(.62+u*1.32)*Math.min(.98,7*(1-u))
-        const x=s.x+u*u*4.9+Math.sin(u*8.3+clock)*.23
+        const x=s.x+u*u*(4.1+this.pal.common.weather.value.y)+Math.sin(u*8.3+clock)*.23
         this.putCube(x,s.y+.48+u*8.9,s.z+Math.sin(u*9+clock*.4)*.38,a,a*.81,a,[0x915d69,0xab7078,0xc67a72,0xe38573][Math.floor(u*4)],u*.8)
       }
     }
@@ -343,30 +435,31 @@ export class Renderer {
     }
     const active=(e,make)=>{
       let s=this.actors.get(e.id)
-      if(!s){s=make();this.scene.add(s.root);this.actors.set(e.id,s)}
+      if(!s){s=make();caster(s.root);this.scene.add(s.root);this.actors.set(e.id,s)}
       used.add(e.id)
       return s
     }
     for(const e of sim.units){
       if(e.hp<=0)continue
       if(isTitan(e)){
-        const model=active(e,()=>titanModel(e.titan,this.pal.plain))
+        const model=active(e,()=>titanModel(e.titan,this.pal.guard))
         poseTitan(this,model,e,sim.time);mark(e,2.74)
         continue
       }
-      const s=active(e,()=>this.models.robot(e.kind))
+      const s=active(e,()=>this.models.robot(e.kind,detailed))
       s.root.visible=dist(e,sim.p)<79
       if(!s.root.visible)continue
       const k=KINDS[e.kind],high=e.drone?Math.sin(clock*2.3+e.phase)*.089:Math.sin(e.walk*2)*.034
       s.root.position.set(e.x,e.y+high,e.z)
       s.root.rotation.y=e.yaw
       s.root.rotation.z=e.flash*.72
-      s.head.position.y=(e.drone?0:Math.sin(clock*2+e.phase)*.035)
+      if(s.pose)s.pose(e.walk)
+      else s.head.position.y=(e.drone?0:Math.sin(clock*2+e.phase)*.035)
       s.legs.forEach((leg,i)=>{
         const a=Math.sin(e.walk+i*PI)
         leg.position.y=Math.max(a,0)*.147;leg.position.z=a*.22
       })
-      const activeMat=e.flash>.042?this.hurtMat:this.pal.plain
+      const activeMat=e.flash>.042?this.hurtMat:this.pal.guard
       if(s.head.material!==activeMat)for(const m of s.root.children)m.material=activeMat
       if(e.warm>0){
         const size=.11+(.56-e.warm)*.48
@@ -396,7 +489,7 @@ export class Renderer {
     }
     for(const [id,obj] of this.actors)if(!used.has(id)){
       if(obj.parts)freeGeometry(obj.root)
-      this.scene.remove(obj.root);this.actors.delete(id)
+      obj.dispose?.();this.scene.remove(obj.root);this.actors.delete(id)
     }
     this.blobs.count=slot
     if(slot)this.blobs.instanceMatrix.needsUpdate=true
@@ -407,6 +500,41 @@ export class Renderer {
       s.glow.material.opacity=.11+.07*Math.sin(clock*2.5)
     }
     this.exitBeam.visible=sim.extraction
+  }
+  warmCombat(){
+    // Compile alone does not upload the first particle/skin buffers. Submit one
+    // clipped pass to the current target before its normal full-frame clear.
+    const r=this.renderer,vm=this.viewmodel,scene=new T.Scene()
+    const scout=this.models.robot('walker',true)
+    scout.head.material=this.hurtMat;scout.root.position.z=-6
+    scene.add(scout.root)
+    const standIn=(src,material=src.material)=>{
+      const mesh=new T.Mesh(src.geometry,material)
+      mesh.position.z=-5;mesh.frustumCulled=false
+      scene.add(mesh)
+    }
+    standIn(this.models.robot('heavy').head,this.hurtMat)
+    standIn(vm.frames[0].jet)
+    const saved=[]
+    for(const stream of [this.fx.hot,this.fx.smoke]){
+      const g=stream.mesh.geometry
+      saved.push([g,g.instanceCount])
+      if(!stream.count)stream.data.array[8]=1
+      g.instanceCount=1
+      standIn(stream.mesh)
+    }
+    const rect=r.getScissor(new T.Vector4()),enabled=r.getScissorTest()
+    try{
+      r.setScissor(0,0,1,1);r.setScissorTest(true)
+      r.render(scene,vm.camera)
+    }finally{
+      r.setScissor(rect);r.setScissorTest(enabled)
+      for(const [g,count] of saved)g.instanceCount=count
+      scout.dispose()
+    }
+    r.compile(this.scene,this.cam)
+    r.compile(vm.scene,vm.camera)
+    this.warmed=true
   }
   render(sim,dt,paused=false,ready=false){
     if(this.world!==sim.w)this.reset(sim)
@@ -457,7 +585,7 @@ export class Renderer {
     uniforms.lampAt.value.copy(sim.eye);uniforms.lamp.value=p.lamp?.93:0
     uniforms.flare.value=this.flash*3
     uniforms.scan.value=sim.scanRadius
-    const field=s.fov+(p.sprint?4:0)+(p.dash>0?5*s.shake:0)
+    const field=s.fov+((p.sprint?4:0)+(p.dash>0?5:0))*s.shake*options(s).tracer*.01
     const zoom=1+(Math.max(1,sim.gear.zoom)-1)*p.zoom
     const nextFov=2*Math.atan(Math.tan(PI*field/360)/zoom)*180/PI
     cam.fov=damp(cam.fov,nextFov,22,dt)
@@ -470,8 +598,19 @@ export class Renderer {
     this.instances(sim,time);this.effectsStep(d)
     this.cubes.count=this.cubeIndex
     this.cubes.instanceMatrix.needsUpdate=true;this.cubes.instanceColor.needsUpdate=true
+    this.viewmodel.pose(sim,d,time,s)
+    const cfg=options(s)
+    this.pal.guard.stencilWrite=this.pal.hurt.stencilWrite=s.lighting!==0
+    this.weather.update(time,d,cfg)
+    this.port?.(time,cfg.weather)
+    this.drift(time,cfg.weather,this.canvas)
+    this.fx.step(d)
+    this.light.update(sim,d)
+    this.light.begin()
+    if(!this.warmed)this.warmCombat()
     r.clear();r.render(this.scene,cam)
-    this.viewmodel.render(r,sim,d,time,s)
+    this.viewmodel.render(r,this.light)
+    this.light.finish()
   }
 }
 

@@ -1,3 +1,4 @@
+import {defaults} from './lighting-options.js'
 import {REBUILD} from './progression.js'
 export const PI = Math.PI, TAU = 2*PI
 export const clamp = (a,lo,hi)=>Math.max(lo,Math.min(hi,a))
@@ -65,6 +66,7 @@ const keyNames={
 export const keyName=(code,settings)=>{const k=settings?.bindings?.[code]||code;return keyNames[k]||({BracketLeft:'[',BracketRight:']',Semicolon:';',Quote:"'",Comma:',',Period:'.',Slash:'/',Minus:'-',Equal:'='})[k]||k.replace(/^Key|^Digit/,'')}
 export const movementLabel=(s,sep='')=>['KeyW','KeyA','KeyS','KeyD'].map(k=>keyName(k,s)).join(sep)
 export const SETTINGS={
+  ...defaults,
   volume:60, music:20, sens:50, fov:74, detail:1, shake:1, invert:false, radar:true,
   compass:true, fps:false, numbers:true, hints:true, cross:0, touch:false, bindings:{},
   blade:0,immersive:true,rawMouse:true,fragments:2,fluid:true

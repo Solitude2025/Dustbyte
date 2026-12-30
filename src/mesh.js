@@ -1,5 +1,9 @@
 import * as T from 'three'
+import {climateShader,skyWeather} from './climate.js'
+import {atmosphere,noiseField,BounceField} from './atmosphere.js'
+import {lightingShader,lightUniforms} from './lighting.js'
 import {B, W, D, H, CHUNK, BLOCKS, LUMINOUS, index, ci, inside} from './world.js'
+import {dressFace} from './scenery.js'
 import {hash, rand, point, clamp, mix, TAU} from './core.js'
 import {tint,blend,texture,surface,css,atlas,GRID,TILE} from './textures.js'
 
@@ -19,10 +23,10 @@ skies.push({...skies[0],fog:0xffe1ae,f:.006})
 skies.push({top:0x1287b3,mid:0x5ddcd3,horizon:0xffeda1,fog:0x91e3ca,sun:0xffffda,
   cloud:0xfff3c9,cloudDark:0xa3ded2,shadow:[.51,.75,.82],shade:[1,1,1],
   far:[0x78c4a7,0x4f9c88,0x3d877b],f:.0142,light:[1,.99,.91]})
-skies.push({top:0x254999,mid:0x678cde,horizon:0xffdcab,fog:0xc2ceeb,sun:0xfff4db,
+skies.push({top:0x254999,mid:0x678cde,horizon:0xffdcab,fog:0x98b1c2,sun:0xfff4db,
   cloud:0xffe9d0,cloudDark:0xe6bdbd,shadow:[.48,.64,.88],shade:[1,1,1],
   far:[0xaab6db,0x7b85b7,0x555d8f],f:.011,light:[1.03,.96,.96]})
-skies.push({top:0x185586,mid:0x5ca9d7,horizon:0xffe3c2,fog:0xcad9ef,sun:0xfffbe5,
+skies.push({top:0x185586,mid:0x5ca9d7,horizon:0xffe3c2,fog:0x9cbad3,sun:0xfffbe5,
   cloud:0xeaf7ff,cloudDark:0xbdd6e5,shadow:[.59,.7,.87],shade:[1,1,1],
   far:[0xb4cbe3,0x8eaad1,0x6184a8],f:.012,light:[1.02,1,1.01]})
 const faceDefs=[
@@ -45,15 +49,36 @@ export const FACES=faceDefs.map(([n,u,v],i)=>({
 
 // Colors are shaded in the display palette to keep pixel edges and unlit decals crisp.
 export const WORLD_VERTEX=`
+  #include <skinning_pars_vertex>
   attribute vec3 pigment;
+  uniform vec4 weather;
+  #ifdef TERRAIN
+    attribute vec3 shading;
+    varying vec3 vInfo;
+  #endif
   varying vec3 vTint;
   varying vec2 vUv;
   varying vec3 vWorld;
   varying float vDist;
   void main(){
-    vec4 world=modelMatrix * vec4(position,1.);
+    vec3 transformed=position;
+    #include <skinbase_vertex>
+    #include <skinning_vertex>
+    vec4 world=modelMatrix * vec4(transformed,1.);
+    #ifdef TERRAIN
+      float flex=shading.z>.2&&shading.z<.3?.047:0.;
+    #else
+      float flex=max(0.,-uv.x);
+    #endif
+    if(flex>0.){
+      vec2 f=vec2(1.,.29)*flex*weather.z;
+      world.xz+=f*(.42*weather.y+sin(dot(world.xz,vec2(.47,.24))-weather.x*3.6+world.y)*.58);
+    }
     vWorld=world.xyz;
     vTint=pigment;
+    #ifdef TERRAIN
+      vInfo=shading;
+    #endif
     vUv=uv;
     vec4 vpos=viewMatrix*world;
     vDist=length(vpos.xyz);
@@ -66,6 +91,7 @@ export const WORLD_FRAG=`
   varying vec3 vWorld;
   varying float vDist;
   uniform sampler2D art;
+  uniform vec4 weather;
   uniform vec3 mist;
   uniform float density;
   uniform vec3 lampAt;
@@ -74,18 +100,95 @@ export const WORLD_FRAG=`
   uniform float flare;
   uniform float scan;
   uniform float opacity;
+  uniform vec3 bakedTint;
+  #ifdef TERRAIN
+    varying vec3 vInfo;
+  #endif
+  ${lightingShader}
+  ${atmosphere}
+  ${climateShader}
   void main(){
+    vec3 n=normalize(cross(dFdx(vWorld),dFdy(vWorld)));
     vec4 texel=texture2D(art,vUv);
-    if(texel.a<.25)discard;
+    if(texel.a<.25||(reflection<0.&&vWorld.y<=iceHeight+.003))discard;
     vec3 base=texel.rgb*vTint;
+    #ifdef STRUCK
+      if(style.x==0.)base=mix(vTint,vec3(1.,.83,.6),.7);
+    #endif
+    #ifdef TERRAIN
+      base=illuminate(base,texel.rgb,n,vec3(vInfo.xy,step(.9,vInfo.z)));
+      if(style.y>0.)base=mix(base,surfaceFinish(base,n),style.y);
+      if(weather.w>0.&&vInfo.z>.7&&vInfo.z<.8){
+        vec2 xy=floor(vWorld.xz*22.)/22.;
+        float wet=smoothstep(.18,.59,texture2D(field,xy*.058).r);
+        vec3 film=base*mix(vec3(.38,.53,.68),vec3(.72,.88,.83),float(biome==4));
+        if(reflection>0.&&abs(vWorld.y-iceHeight)<.01){
+          vec4 pos=mirrorMatrix*vec4(vWorld,1.);
+          float breakup=texture2D(field,xy*vec2(.16,.73)).g-.5;
+          vec2 st=.5+.5*pos.xy/pos.w+vec2(.013,.09)*breakup;
+          vec3 env=texture2D(reflected,st).rgb;
+          film=mix(film,env,reflection*wet*(biome==4?.47:1.)*(.42+.38*pow(1.-abs(normalize(cameraPosition-vWorld).y),2.)));
+        }
+        vec2 pt=xy*1.12;
+        vec2 tile=floor(pt);
+        float drops=fract(dot(tile,vec2(.381,.739)));
+        float age=fract(style.w*1.42+drops*17.);
+        float rad=length(fract(pt)-.5);
+        float splash=(1.-smoothstep(.014,.034,abs(rad-age*.46)))*(1.-age);
+        film+=vec3(.2,.44,.62)*splash*wet*step(.81,drops);
+        base=mix(base,film,weather.w);
+      }
+      if(reflection>0.&&vInfo.z>.45&&vInfo.z<.55&&abs(vWorld.y-iceHeight)<.01){
+        vec4 pos=mirrorMatrix*vec4(vWorld,1.);
+        vec2 st=.5+.5*pos.xy/pos.w;
+        float fresnel=pow(1.-abs(normalize(cameraPosition-vWorld).y),3.);
+        vec3 ice=texture2D(reflected,st).rgb*vec3(.89,.98,1.);
+        base=mix(base,ice,reflection*(.34+.54*fresnel));
+      }
+    #else
+      base=illuminate(base,texel.rgb,n,vec3(0.));
+    #endif
+    #ifndef GUARD
+    if(style.y>0.){
+      float luma=dot(base,vec3(.24,.62,.14));
+      vec3 graded=mix(vec3(luma),base,1.14);
+      graded=graded*(1.11-.26*nightMix)-vec3(.065,.068,.044);
+      graded+=vec3(.008,.029,.064)*(1.-smoothstep(.1,.49,luma));
+      vec3 spill=bounceAt(vWorld+n*.4);
+      graded+=spill*(.22+.29*texel.rgb)*(.65+nightMix);
+      base=mix(base,max(graded,vec3(.012,.019,.04)),style.y);
+    }
+    #endif
+    bool enhanced=lightParams.x>0.||localCount>0;
     if(lamp>0.0){
       float d=length(vWorld-lampAt);
-      base+=texel.rgb*vec3(.85,.77,.58)*lamp*clamp(1.-d*.082,0.,1.);
+      base+=texel.rgb*vec3(.85,.77,.58)*(enhanced?.48:1.)*lamp*clamp(1.-d*.082,0.,1.);
     }
     if(flare>0.0){
       float d=length(vWorld-flareAt);
-      base+=texel.rgb*vec3(1.,.58,.22)*flare*clamp(1.-d*.135,0.,1.);
+      base+=texel.rgb*vec3(1.,.58,.22)*(localCount>0?.22:1.)*flare*clamp(1.-d*.135,0.,1.);
     }
+    #ifdef TERRAIN
+    if(style.y>0.&&vInfo.z>.9)base=mix(base,texel.rgb*vec3(1.1,1.12,1.24),.31*style.y);
+    #endif
+    #ifndef GUARD
+      base=climate(base,n);
+      #ifdef TERRAIN
+        if(vInfo.z<.9&&style.y>0.){
+          float peak=max(max(base.r,base.g),base.b);
+          float over=max(0.,peak-.61);
+          base*=1.-style.y*over/(.53+peak)*.92;
+        }
+      #endif
+    #endif
+    if(enhanced){
+      // A soft shoulder keeps overlapping flashes from bleaching the surface.
+      vec3 extra=max(base-.74,vec3(0.));
+      base=min(base,vec3(.74))+extra/(1.+extra*3.65);
+    }
+    #ifdef GUARD
+      if(style.x>0.)base=mix(base,armor(base,n),style.x);
+    #endif
     if(scan>=0.){
       float d=abs(vDist-scan);
       vec3 g=abs(fract(vWorld+.5)-.5);
@@ -97,25 +200,54 @@ export const WORLD_FRAG=`
     }
     float m=max(0.,vDist-9.)*density;
     float fog=1.-exp(-m*m-.072*m);
-    gl_FragColor=vec4(mix(base,mist,clamp(fog,0.,.96)),texel.a*opacity);
+    vec3 veil=scatter(vWorld-cameraPosition);
+    #ifndef GUARD
+      if(style.z>0.&&reflection>=0.)base=haze(base,vWorld);
+    #endif
+    #ifdef GUARD
+      fog*=1.-.79*style.x;
+      veil*=1.-.87*style.x;
+    #endif
+    vec3 fogColor=mix(mist,vec3(.094,.163,.32)+vec3(.31,.43,.6)*lightning,nightMix*weather.z);
+    vec3 outputLight=mix(base,fogColor,clamp(fog,0.,.96))+veil*(1.-.65*nightMix*weather.z);
+    #ifndef GUARD
+      // Atmospheric scattering is added after direct lighting. Roll off the
+      // combined peak at long range so that mist cannot trigger a white bloom.
+      float peak=max(outputLight.r,max(outputLight.g,outputLight.b));
+      float over=max(peak-.68,0.);
+      outputLight*=1.-smoothstep(8.,33.,vDist)*max(weather.z,style.z)*over*over*5./((1.+over*5.)*max(peak,.001));
+    #endif
+    gl_FragColor=vec4(outputLight,texel.a*opacity);
+    #ifdef GUARD
+      gl_FragColor.a=1.-style.x;
+    #endif
   }
 `
 export function makePalette(region){
-  const sky=skies[region],tex=atlas()
+  const sky=skies[region],tex=atlas(),bounce=new BounceField()
   const blank=new T.DataTexture(new Uint8Array([255,255,255,255]),1,1)
   blank.needsUpdate=true
   const common={
+    field:{value:noiseField()},irradiance:{value:bounce.texture},
+    dustColor:{value:color3([0xffc782,0xff9472,0x5654c7,0xffce9f,0x75d4c1,0x94afff,0x9edaef][region])},
+    lightning:{value:0},boltX:{value:0},canopy:{value:blank},
+    weather:{value:new T.Vector4()},nightMix:{value:region===2?1:0},
+    ...lightUniforms(),bakedTint:{value:new T.Vector3(...sky.shadow)},
     mist:{value:color3(sky.fog)},density:{value:sky.f},
     lampAt:{value:new T.Vector3()},lamp:{value:0},
     flareAt:{value:new T.Vector3()},flare:{value:0},scan:{value:-1}
   }
   function make(map=blank,opts={}){
     return new T.ShaderMaterial({uniforms:{...common,art:{value:map},opacity:{value:1}},
-      vertexShader:WORLD_VERTEX,fragmentShader:WORLD_FRAG,...opts})
+      vertexShader:WORLD_VERTEX,fragmentShader:WORLD_FRAG,...opts,defines:{...opts.defines,BIOME:region}})
   }
-  const ground=make(tex),plain=make(),decals=make(blank,{side:T.DoubleSide})
-  const glass=make(tex,{transparent:true,depthWrite:false})
-  return {common,make,ground,glass,plain,decals,sky,blank,tex}
+  // Mark only depth-tested enemy pixels. Particle passes read this bit.
+  const armor={stencilWrite:true,stencilRef:1,stencilZPass:T.ReplaceStencilOp}
+  const guard=make(blank,{...armor,defines:{GUARD:1}})
+  const hurt=make(blank,{...armor,defines:{GUARD:1,STRUCK:1}})
+  const ground=make(tex,{defines:{TERRAIN:1}}),plain=make(),decals=make(blank,{side:T.DoubleSide})
+  const glass=make(tex,{defines:{WINDOW:1},transparent:true,depthWrite:false})
+  return {bounce,common,make,ground,glass,guard,hurt,plain,decals,sky,blank,tex}
 }
 
 export class Batch {
@@ -178,18 +310,22 @@ class FaceBuffer {
       if(old)v.set(old)
       return v
     }
+    this.shading=expand(this.shading,12,Uint8Array)
     this.pos=expand(this.pos,12)
     this.col=expand(this.col,12)
     this.uv=expand(this.uv,8)
     this.idx=expand(this.idx,6,Uint32Array)
     this.size=capacity
   }
-  face(x,y,z,r,g,b,verts,texture,ao0,ao1,ao2,ao3){
+  face(x,y,z,r,g,b,verts,texture,ao0,ao1,ao2,ao3,shadow=0,emissive=1){
     if(this.count===this.size)this.grow(this.size*2)
     const id=this.count++,pos=this.pos,col=this.col,idx=this.idx
     for(let j=0;j<4;j++){
       const k=id*12+j*3,v=verts[j].pos
       const ao=j===0?ao0:j===1?ao1:j===2?ao2:ao3
+      this.shading[k]=ao*85
+      this.shading[k+1]=shadow*255
+      this.shading[k+2]=emissive*255
       const shade=1-.117*ao
       pos[k]=x+v[0];pos[k+1]=y+v[1];pos[k+2]=z+v[2]
       col[k]=r*shade;col[k+1]=g*shade;col[k+2]=b*(1-.086*ao)
@@ -209,16 +345,40 @@ class FaceBuffer {
     g.setAttribute('position',new T.BufferAttribute(this.pos.slice(0,n*12),3))
     g.setAttribute('pigment',new T.BufferAttribute(this.col.slice(0,n*12),3))
     g.setAttribute('uv',new T.BufferAttribute(this.uv.slice(0,n*8),2))
+    g.setAttribute('shading',new T.BufferAttribute(this.shading.slice(0,n*12),3,true))
     const ids=this.idx.subarray(0,n*6)
     g.setIndex(new T.BufferAttribute(n*4>=65536?new Uint32Array(ids):new Uint16Array(ids),1))
     if(n)g.computeBoundingSphere()
     return g
   }
 }
+// Reuse the same typed buffers on edits. Generating six temporary vertex
+// arrays per fastener caused allocation spikes during chain reactions.
+const plainUV=new Float32Array([0,0,1,0,1,1,0,1])
+const faceShade=[-.09,-.26,.105,-.45,0,-.18]
+class ReliefBuffer extends FaceBuffer {
+  box(x,y,z,w,h,d,c,shade=1,back=true){
+    for(let i=0;i<6;i++){
+      if(i===3&&!back)continue
+      const k=1+faceShade[i]*shade
+      this.face(0,0,0,(c>>16)*k/255,((c>>8)&255)*k/255,(c&255)*mix(1,k,.76)/255,
+        FACES[i].verts,plainUV,0,0,0,0)
+      const end=this.count*12
+      for(let j=end-12;j<end;j+=3){
+        this.pos[j]=x+w*(this.pos[j]-.5)
+        this.pos[j+1]=y+h*(this.pos[j+1]-.5)
+        this.pos[j+2]=z+d*(this.pos[j+2]-.5)
+      }
+    }
+  }
+}
+const relief=new ReliefBuffer()
+export function detailBuffer(){relief.count=0;return relief}
 const opaque=new FaceBuffer()
-export function terrainMesh(world,cx,cz,windowBatch=null){
+export function terrainMesh(world,cx,cz,windowBatch=null,details=null){
   const sky=skies[world.region],night=world.region===2
   opaque.count=0
+  const ice=new Map(),emitters=[]
   const {data,damage,roof}=world
   const dx=cx*CHUNK,dz=cz*CHUNK
   const solid=(x,y,z)=>inside(x,y,z)&&data[index(x,y,z)]?1:0
@@ -238,11 +398,13 @@ export function terrainMesh(world,cx,cz,windowBatch=null){
       const noise=(hash(x,y,z)-.5)*(tile===B.sand?.074:tile<=B.brown?.128:.05)
       const stage=damage.has(idx)?(damage.get(idx)>BLOCKS[tile][2]*.5?2:1):0
       const glow=LUMINOUS.has(tile)&&tile!==B.charge
+      if(glow)emitters.push(x,y,z,tile)
       for(let face=0;face<6;face++){
         const {n,verts}=FACES[face],X=x+n[0],Y=y+n[1],Z=z+n[2]
         if(Y<0||(X<0||Z<0||X>=W||Z>=D)&&y===0)continue
         const next=world.get(X,Y,Z)
         if(next&&(next!==B.glass||tile===B.glass))continue
+        if(details&&!next&&tile>=B.sand)dressFace(details,tile,x,y,z,n,world.region)
         const inset=inside(X,Y,Z)&&roof[X+W*Z]>Y
         let shadow=0
         if(!glow){
@@ -269,6 +431,13 @@ export function terrainMesh(world,cx,cz,windowBatch=null){
           if(power){r+=power;g+=power*.78;b+=power*.34}
         }
         const tileUV=uvs[(tile-1)*6+(face===2?1:0)+stage*2]
+        const mirror=tile===B.frozen&&face===2
+        if(mirror){
+          const box=ice.get(Y)??new T.Box3()
+          box.min.set(Math.min(x,box.min.x),Y,Math.min(z,box.min.z))
+          box.max.set(Math.max(x+1,box.max.x),Y,Math.max(z+1,box.max.z))
+          ice.set(Y,box)
+        }
         if(tile===B.glass&&windowBatch){
           const coords=[],cols=[],shades=[]
           for(const v of verts){
@@ -280,11 +449,14 @@ export function terrainMesh(world,cx,cz,windowBatch=null){
           windowBatch.quad(coords,cols,tileUV,shades[0]+shades[2]>shades[1]+shades[3])
         }else if(glow)opaque.face(x,y,z,r,g,b,verts,tileUV,0,0,0,0)
         else opaque.face(x,y,z,r,g,b,verts,tileUV,corner(x,y,z,verts[0]),corner(x,y,z,verts[1]),
-          corner(x,y,z,verts[2]),corner(x,y,z,verts[3]))
+          corner(x,y,z,verts[2]),corner(x,y,z,verts[3]),shadow,mirror?.5:(night||world.region===4)&&face===2&&(Y===11||!night)&&!inset?.75:tile===B.vine||tile===B.leaf||tile===B.ivy||tile===B.crown?.25:0)
       }
     }
   }
-  return opaque.finish()
+  const geometry=opaque.finish()
+  geometry.userData.emitters=emitters
+  geometry.userData.ice=[...ice.values()]
+  return geometry
 }
 
 function horizonMap(region){
@@ -311,7 +483,7 @@ function horizonMap(region){
       if(R()<.037){fill(x-1,y,3,1,0x83acce);fill(x,y-1,1,3,0xb6e2ff)}
     }
   }
-  const sunX=region===1?1164:928,sunY=region===1?242:190,sunR=region===1?32:18
+  const sunX=region===1?1096:region===2?986:928,sunY=region===1?186:region===2?168:190,sunR=region===1?32:18
   for(let j=5;j>0;j--){
     ctx.globalAlpha=(6-j)*.027
     disc(sunX,sunY,sunR+j*7,p.sun)
@@ -386,31 +558,51 @@ function horizonMap(region){
   }
   return texture(ctx.canvas,true)
 }
-export function createSky(region) {
+export function createSky(region,sunShift={value:0},common=null) {
   const tex=horizonMap(region)
   const material=new T.ShaderMaterial({
-    side:T.BackSide,depthWrite:false,depthTest:false,
-    uniforms:{sky:{value:tex},zenith:{value:color3(skies[region].top)}},
+    side:T.BackSide,depthWrite:false,depthTest:true,
+    defines:{BIOME:region},
+    uniforms:{field:common?.field??{value:tex},weather:common?.weather??{value:new T.Vector4()},
+      lightning:common?.lightning??{value:0},boltX:common?.boltX??{value:0},sunShift,style:common?.style??{value:new T.Vector4()},solar:common?.solar??{value:new T.Vector3()},nightMix:common?.nightMix??{value:0},sky:{value:tex},zenith:{value:color3(skies[region].top)}},
     vertexShader:`
     varying vec3 ray;
     void main(){
       ray=position;
       gl_Position=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);
+      gl_Position.z=gl_Position.w;
     }`,
     fragmentShader:`
     varying vec3 ray;
     uniform sampler2D sky;
-    uniform vec3 zenith;
+    uniform float sunShift;
+    uniform vec3 zenith,solar;
+    uniform float nightMix;
+    uniform vec4 style;
+    ${skyWeather}
     void main(){
       vec3 a=normalize(ray);
-      float u=atan(a.x,-a.z)*.1591549431+.5;
+      float u=(atan(a.x,-a.z)-sunShift)*.1591549431+.5;
       float v=asin(a.y)*.63661977+.3359375;
       vec3 c=texture2D(sky,vec2(u,v)).rgb;
-      gl_FragColor=vec4(mix(c,zenith,smoothstep(.93,1.04,v)),1.);
+      if(style.z>0.){
+        float corona=pow(max(0.,dot(a,solar)),16.);
+        float horizon=1.-smoothstep(.02,.54,abs(a.y));
+        vec3 high=mix(vec3(.68,.85,1.),vec3(.44,.45,.83),nightMix);
+        c*=mix(vec3(1.),high,style.z*(.45+.55*smoothstep(0.,.54,a.y)));
+        c+=style.z*mix(vec3(.99,.54,.22),vec3(.19,.29,.98),nightMix)*
+          (horizon*.105+corona*.27+.12*corona*exp(-abs(a.y-solar.y)*120.));
+      }
+      c=cloudscape(c,a);
+      vec3 extra=max(vec3(0.),c-.79);
+      c=mix(c,min(c,vec3(.79))+extra/(1.+extra*2.95),style.z*(1.-nightMix));
+      gl_FragColor=vec4(mix(c,zenith,smoothstep(.93,1.04,v)),1.-.65*style.z*(1.-nightMix));
     }`
   })
   const mesh=new T.Mesh(new T.BoxGeometry(4,4,4),material)
-  mesh.frustumCulled=false;mesh.renderOrder=-1000
+  // Draw last among opaque objects. Early depth rejection avoids evaluating
+  // the layered sky behind terrain, buildings and the port skyline.
+  mesh.frustumCulled=false;mesh.renderOrder=1000
   return mesh
 }
 

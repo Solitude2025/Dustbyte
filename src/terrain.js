@@ -1,5 +1,5 @@
 import {rand,hash,point,clamp,TAU,PI} from './core.js'
-import {B,W,D,H,FLOOR as F,inside,index} from './world.js'
+import {B,CORE as W,CORE as D,H,FLOOR as F,inside,index} from './world.js'
 import {grove} from './grove.js'
 import {factory} from './factory.js'
 import {frost} from './frost.js'
@@ -7,7 +7,7 @@ import {frost} from './frost.js'
 // The arena is built directly in the collision grid. Only small accents use decorative meshes.
 export function generate(w) {
   const {data,region,seed}=w,R=rand(seed),ri=(a,b)=>Math.floor(R()*(b+1-a))+a
-  const put=(x,y,z,t)=>{if(inside(x,y,z))data[index(x,y,z)]=t}
+  const put=(x,y,z,t)=>{if(x<W&&z<D&&inside(x,y,z))data[index(x,y,z)]=t}
   const rect=(x,y,z,xx,yy,zz,t)=>{
     for(let j=y;j<=yy;j++)for(let k=z;k<=zz;k++) for(let i=x;i<=xx;i++)put(i,j,k,t)
   }

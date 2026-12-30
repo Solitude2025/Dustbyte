@@ -1,4 +1,4 @@
-import {W,D,H,FLOOR as F,B} from './world.js'
+import {CORE as W,CORE as D,H,FLOOR as F,B} from './world.js'
 import {point,hash} from './core.js'
 
 // The lower ice roads meet five metres below the village. Bridges, vaults,

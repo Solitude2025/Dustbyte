@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {options} from './lighting-options.js'
 import {rand,point,dist,clamp,TAU} from './core.js'
 import {B,BLOCKS} from './world.js'
 import {tint} from './textures.js'
@@ -13,12 +14,14 @@ const soil={name:'grit',bounce:.10,friction:.43,life:2.55,gravity:24}
 const leaves={name:'',bounce:.07,friction:.31,life:2.8,gravity:8}
 const drop={name:'',bounce:0,friction:0,life:1.7,gravity:25}
 const spark={name:'',bounce:.43,friction:.78,life:.44,gravity:17}
+const brass={...alloy,name:'case',life:2.2}
 const material=BLOCKS.map(()=>rock)
 for(const t of [B.glass,B.frozen,B.amethyst,B.ice,B.lamp,B.ore,B.jade])material[t]=brittle
 for(const t of [B.plank,B.crate,B.wood,B.bark,B.supply])material[t]=wood
 for(const t of [B.steel,B.trim,B.rust,B.carbon,B.grate,B.signal,B.hazard,B.panel,B.charge,B.spring,B.teal,B.cyan,B.yellow])material[t]=alloy
 for(const t of [B.sand,B.dirt,B.grass,B.snow,B.lawn,B.light])material[t]=soil
 for(const t of [B.leaf,B.spruce,B.petal,B.crown,B.cactus,B.carpet,B.vine])material[t]=leaves
+export const finishOf=t=>material[t]?.name
 const vy=new T.Vector3(0,1,0)
 const spin=new T.Quaternion(),axis=new T.Vector3(),rot=new T.Matrix4(),temp=new T.Vector3()
 const settleRotation=new T.Quaternion(),orient=new T.Vector3()
@@ -85,7 +88,11 @@ export class Fragments{
     this.acc=0;this.boxes=0;this.frame=0;this.sounds=0
   }
   get level(){return this.settings.fragments??2}
-  get liquid(){return this.settings.fluid!==false}
+  get flow(){return this.settings.fluid===false?0:options(this.settings).blood??3}
+  get liquid(){return this.flow>0}
+  casing(at,dir){
+    this.spawn(at,dir,new T.Vector3(.042,.045,.113),brass,{spin:33,c:0xffc65f})
+  }
   spawn(at,v,size,mat,opts={}){
     const level=this.level,important=!!opts.shape
     if(!level)return
@@ -129,7 +136,7 @@ export class Fragments{
   }
   chips(e,amount){
     const {at,t,normal:n,blast,dig}=e,R=this.rnd,m=material[t]||rock
-    const force=blast?5.9:dig?2.35:3.9
+    const force=blast?6.8*(e.energy??1)*(m===alloy?.69:m===rock?.87:m===brittle?1.24:1):dig?2.35:3.9
     const offset=R()*TAU
     for(let i=0;i<amount;i++){
       const big=!blast&&i<(amount>=8?8:4)
@@ -160,13 +167,14 @@ export class Fragments{
   }
   burst(at,n,power,liquid=false,dir=point()){
     const R=this.rnd
+    if(liquid)n=Math.ceil(n*[0,.24,.64,1,1.34][this.flow])
     for(let j=0;j<n;j++){
       const f=power*(.36+.86*R()),a=R()*TAU,d=.6+R()*.4
       const v=new T.Vector3((Math.sin(a)*d+dir.x*.7)*f,(R()*1.49-.24+dir.y*.36)*f,(Math.cos(a)*d+dir.z*.7)*f)
       const size=liquid?.045+R()*.084:.025+R()*.049
       const c=liquid?[0xf51e38,0x9b1429,0xfe4335,0xc90c25][j%4]:[0xffc438,0xfff9b8,0xff7829][j%3]
       const pos=point(at.x+(R()-.5)*.24,at.y+(R()-.5)*.23,at.z+(R()-.5)*.24)
-      if(!this.spawn(pos,v,new T.Vector3(size,size,size),liquid?drop:spark,{c,spin:5}))break
+      if(!this.spawn(pos,v,new T.Vector3(size,size,size),liquid?drop:spark,{c,spin:5,life:liquid&&this.flow===1?.23:liquid?drop.life:spark.life}))break
     }
   }
   wreck(e){
@@ -264,6 +272,7 @@ export class Fragments{
     }
   }
   splat(a,key,sign,block){
+    if(this.flow<2)return
     const R=this.rnd,origin=a.pos.clone()
     const [u,v]=other[key],normal=sign<0?1:-1
     origin[key]=block+(normal>0?1:0)+normal*.006
@@ -278,7 +287,12 @@ export class Fragments{
       const radius=(j?.053:.16)*(.62+R()*.88)
       const size=new T.Vector3(radius,radius,radius)
       size[key]=.006
-      this.marks.push({pos:p,size,life:9+R()*4,tile,check,c:tint(a.c,.57+R()*.33)})
+      const life=[0,0,3,11,36][this.flow]*(.87+R()*.25)
+      const near=this.marks.find(m=>m.axis===key&&m.check.equals(check)&&m.pos.distanceToSquared(p)<.0064)
+      if(near){near.life=life;continue}
+      for(const d of [u,v])p[d]=clamp(p[d],check[d]+radius*.51,check[d]+1-radius*.51)
+      const drip=this.flow===4&&key!=='y'&&!j?Math.min(.38,p.y-check.y-radius*.52):0
+      this.marks.push({pos:p,size,life,tile,check,axis:key,drip,c:tint(a.c,.57+R()*.33)})
     }
     if(this.marks.length>maxMarks[this.level])this.marks.splice(0,this.marks.length-maxMarks[this.level])
   }
@@ -362,14 +376,14 @@ export class Fragments{
   update(dt){
     const level=this.level
     if(!level){this.clear();return}
-    if(!this.liquid)this.marks.length=0
+    if(this.flow<2)this.marks.length=0
     this.sounds=0
     let groups=0
     const stride=Math.max(1,Math.ceil(this.queued.length/(level===2?38:14)))
     for(const e of this.queued){
       if(e.blast&&groups++%stride!==0)continue
       const n=e.blast?(level===2?3:1):level===2?16:6
-      this.chips(e,n)
+      this.chips(e,e.blast&&level===2?n+(material[e.t]===brittle?2:material[e.t]===soil?-1:0):n)
       if(!e.blast&&material[e.t]===alloy)this.burst(e.contact||e.at,7,5)
     }
     this.queued.length=0
@@ -394,7 +408,12 @@ export class Fragments{
     let i=0
     for(const mark of this.marks){
       const {x,y,z}=mark.check
-      if((mark.life-=dt)>0&&w.get(x,y,z)===mark.tile)this.marks[i++]=mark
+      const p=mark.pos
+      if(mark.drip>0){
+        const d=Math.min(mark.drip,dt*.13)
+        p.y-=d*.5;mark.size.y+=d;mark.drip-=d
+      }
+      if((mark.life-=dt)>0&&w.get(x,y,z)===mark.tile&&!w.get(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z)))this.marks[i++]=mark
     }
     this.marks.length=i
   }
@@ -447,7 +466,8 @@ export class FragmentView extends Fragments{
     this.crops=new T.InstancedBufferAttribute(new Float32Array(limit*3),3)
     this.crops.setUsage(T.DynamicDrawUsage)
     geo.setAttribute('crop',this.crops)
-    const material=new T.ShaderMaterial({vertexShader:opaqueShader,fragmentShader,uniforms:{
+    const brass={...alloy,name:'case',life:2.2}
+const material=new T.ShaderMaterial({vertexShader:opaqueShader,fragmentShader,uniforms:{
       art:{value:palette.tex},mist:palette.common.mist,density:palette.common.density}})
     const shadow=new T.MeshBasicMaterial({transparent:true,opacity:.23,color:0x261e32,depthWrite:false})
     this.batch=new T.InstancedMesh(geo,material,limit)

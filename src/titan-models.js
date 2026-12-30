@@ -130,7 +130,7 @@ export function poseTitan(r,s,e,time){
   const lift=titanLift(e,time)
   s.root.position.set(e.x,e.y+lift,e.z)
   s.root.rotation.set(0,e.yaw,0)
-  for(const m of s.parts)m.material=e.flash>.052?r.hurtMat:r.pal.plain
+  for(const m of s.parts)m.material=e.flash>.052?r.hurtMat:r.pal.guard
   s.head.rotation.y=.11*Math.sin(time*1.85)
   s.head.rotation.x=wind*.24-cast*.32
   s.chest.rotation.x=wind*.14-cast*.17

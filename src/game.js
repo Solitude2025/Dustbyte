@@ -17,10 +17,11 @@ export const KINDS={
 export const EYES=p=>point(p.x,p.y+Math.max(.61,p.eye-p.step-p.land),p.z)
 export const emptyInput=()=>({keys:new Set(),fire:false,aim:false,ax:0,az:0,run:false,latched:false})
 const diffMul=[.66,1,1.35]
-const serialVersion=4
+import {upgradeGrid} from './legacy-grid.js'
+const serialVersion=5
 export function loadGame(raw) {
   let data=typeof raw==='string'?JSON.parse(raw):raw
-  if(!data||![3,serialVersion].includes(data.version)||![0,1,2].includes(data.mode)||!(data.mode===2?BUILD_MAPS:ARENAS).includes(data.region)||
+  if(!data||![3,4,serialVersion].includes(data.version)||![0,1,2].includes(data.mode)||!(data.mode===2?BUILD_MAPS:ARENAS).includes(data.region)||
     ![0,1,2].includes(data.difficulty)||!Number.isFinite(data.p?.x)||!Array.isArray(data.units)||!data.world)throw Error('无效记录')
   if(!Number.isInteger(data.seed)||data.seed<0||data.seed>4294967295)throw Error('无效记录')
   // Earlier saves used a crouching height just over one block.
@@ -30,6 +31,8 @@ export function loadGame(raw) {
     data={...data,p:{...data.p,ammo:[...data.p.ammo,0,0],stock:[...data.p.stock,0,0]},
       wave:{...data.wave,legacy:!!data.wave?.rebuild}}
   }
+  if(data.version<5)data=upgradeGrid(data)
+  if(![0,1,2].includes(data.layout))throw Error('Invalid map layout')
   const sim=new Game(data)
   checkSnapshot(data,sim)
   sim.w.restore(data.world)
@@ -50,10 +53,10 @@ export function loadGame(raw) {
   return sim
 }
 export class Game {
-  constructor({mode=0,difficulty=1,region=0,seed=7421,trial=false}={}){
+  constructor({mode=0,difficulty=1,region=0,seed=7421,trial=false,layout=2}={}){
     this.trial=mode!==2&&trial===true
     if(region===3&&mode!==2&&!this.trial)region=0
-    this.w=new World(region,seed)
+    this.w=new World(region,seed,layout)
     this.mode=mode;this.difficulty=difficulty;this.region=region;this.seed=seed
     this.rand=rand(seed+713)
     this.serial=0;this.time=0;this.status='playing';this.sandbox=mode===2;this.activeStart=false
@@ -87,7 +90,7 @@ export class Game {
   save(){
     if(this.trial)throw Error('试战只在副本中进行')
     if(this.w.changes)this.commitEdit()
-    const data={version:serialVersion,world:this.w.serialize(),rng:this.rand.state(),pendingCuts:[...this.w.touched],collapseAt:this.collapseAt}
+    const data={version:serialVersion,layout:this.w.layout,world:this.w.serialize(),rng:this.rand.state(),pendingCuts:[...this.w.touched],collapseAt:this.collapseAt}
     if(this.sandbox){
       // Keep recent actions portable, while bounding the size of saves after large builds.
       const cap=stack=>{
@@ -105,7 +108,7 @@ export class Game {
   trialCopy(difficulty,mode=1){
     if(!this.sandbox)return null
     if(mode===0&&missionIssue(this))return null
-    const copy=new Game({mode,region:this.region,seed:this.seed,trial:true,difficulty})
+    const copy=new Game({mode,region:this.region,seed:this.seed,layout:this.w.layout,trial:true,difficulty})
     copy.w.restore(this.w.serialize())
     if(mode===0){
       deployMission(copy,this.mission)
@@ -140,7 +143,7 @@ export class Game {
   shard(n){
     this.p.shards+=n;this.stats.shards+=n
     const cost=Math.min(...this.p.mods.map(rankCost))
-    if(this.p.shards-n<cost&&this.p.shards>=cost)this.toast('晶片足够了，按 {KeyU} 强化','gold')
+    if(this.p.shards-n<cost&&this.p.shards>=cost)this.toast('装备可强化','gold')
   }
   drop(kind,pos,qty=1,fixed=false){
     if(!fixed&&this.loot.length>=256){
@@ -226,7 +229,7 @@ export class Game {
       case 'KeyB':this.switchTo(p.slot===5?p.prev:5);break
       case 'KeyX':this.switchTo(p.prev);break
       case 'KeyV':
-        if(this.sandbox){p.fly=!p.fly;p.vy=0;p.slide=0;this.toast(p.fly?'飞行开启，{Space}上升，{KeyC} 下降':'飞行关闭','cyan');this.sfx('equip')}
+        if(this.sandbox){p.fly=!p.fly;p.vy=0;p.slide=0;this.sfx('equip')}
         else this.toast('自由飞行仅在沙盒模式开启')
         break
       case 'KeyT':
@@ -380,7 +383,7 @@ export class Game {
     if(p.cool>(blade?0:.05)||p.hand>.04||this.primed)return
     this.inspect=0;p.reload=0
     if(blade){
-      this.heavy=heavy;this.pendingCut=true
+      this.heavy=heavy;this.pendingCut=true;this.contactFX=false
       this.slash=p.cool=STRIKES[+heavy].duration
       this.combo^=1;this.heavyBuffer=0
       this.sfx(heavy?'drawHeavy':'slice')
@@ -392,6 +395,9 @@ export class Game {
   cut(blade,heavy){
     const weapon=GEAR[6],hit=this.trace(this.eye,this.aimDir,weapon.range)
     if(blade){
+      this.contactFX=!!hit
+      this.event('slashFX',{target:hit?.type,tile:hit?.block?.tile,at:hit?.at,dir:this.aimDir,heavy,combo:this.combo})
+      if(hit?.block)this.sfx([B.steel,B.trim,B.rust,B.grate,B.panel,B.carbon].includes(hit.block.tile)?'cutSteel':'cutStone',hit.at)
       this.p.kick=heavy?1:.4;this.sfx(heavy?'cleave':'swing')
       if(heavy)this.event('shake',{amount:hit ? .038 : .012})
     }
@@ -496,7 +502,7 @@ export class Game {
     if(p.slot!==5)this.switchTo(5)
     if(this.stamping){
       this.stamping=false;this.copyFrom=null
-      this.toast('蓝图已收起，可切换笔刷再次使用','cyan')
+      this.toast('蓝图已收起','cyan')
       return
     }
     const hit=this.w.trace(this.eye,this.aimDir,32)
@@ -504,7 +510,7 @@ export class Game {
     if(!this.copyFrom){
       this.copyFrom=point(hit.x,hit.y,hit.z)
       this.sfx('ping')
-      this.toast('已选第一角，再选相对的角','cyan')
+      this.toast('已选第一角','cyan')
       return
     }
     const a=this.copyBounds()
@@ -517,7 +523,7 @@ export class Game {
     if(!cells.length)return this.toast('选区内没有可复制的方块')
     this.blueprint={w:a.w,h:a.h,d:a.d,cells}
     this.stamping=true;this.copyFrom=null;this.angle=0
-    this.toast('已复制 '+cells.length+' 块，可重复放置','cyan');this.sfx('upgrade')
+    this.toast('已复制 '+cells.length+' 块','cyan');this.sfx('upgrade')
   }
   selectBlueprint(plan){
     if(!this.sandbox)return false
@@ -605,6 +611,7 @@ export class Game {
     this.sfx(dig?'dig':g.id)
     const shake=[.019,.055,.039,.05,.008,.009][k]
     this.event('shake',{amount:shake})
+    this.event('muzzle',{from:o,dir:d,color:g.shade})
     if(k===3)this.orb('nova',o,d,34,g.damage*this.multiplier,3.45)
     else{
       const hits=new Map()
@@ -630,7 +637,7 @@ export class Game {
             this.applyRay(hit,(dig?39:g.damage)*this.multiplier*scale,dig?999:g.terrain,dir,dig)
           }
         }
-        if(!dig||hit)this.event('beam',{from:o,to:end,color:dig?GEAR[4].shade:g.shade,width:k===2?.038:.015,dir,t:hit?.t||100})
+        if(!dig||hit)this.event('beam',{tile:hit?.block?.tile,target:hit?.type,hit:!!hit,from:o,to:end,color:dig?GEAR[4].shade:g.shade,width:k===2?.038:.015,dir,t:hit?.t||100})
       }
       if(hasHit&&!dig)this.stats.hits++
       for(const [unit,val] of hits)this.damageUnit(unit,val.damage,val.at,val.crit)
@@ -649,12 +656,12 @@ export class Game {
     }else if(hit.type==='unit')this.damageUnit(hit.unit,damage*hitScale(hit.critical),hit.at,hit.critical)
     else this.damageBeacon(hit.beacon,damage,hit.at)
   }
-  broken(x,y,z,t,dig=false,blast=false,source=null){
+  broken(x,y,z,t,dig=false,blast=false,source=null,energy=1){
     const at=point(x+.5,y+.5,z+.5)
     this.stats.broken++
     if(Math.abs(this.p.x-x)<45&&Math.abs(this.p.z-z)<45){
       const normal=source?.nx!==undefined?point(source.nx,source.ny,source.nz):source?toward(source,at):toward(at,this.eye)
-      this.event('fracture',{at,t,normal,blast:blast&&source?.nx===undefined,dig,contact:source?.at})
+      this.event('fracture',{at,t,energy,normal,blast:blast&&source?.nx===undefined,dig,contact:source?.at})
     }
     if(t===B.charge){
       if(!dig)this.queue.push({at,r:3.6,damage:146,t:this.time+.07+this.rand()*.09})
@@ -785,13 +792,23 @@ export class Game {
       if(d<r*1.6)this.damageBeacon(b,damage*clamp(1.45-d/(r*1.8),.25,1),core)
     }
     let hits=0
+    // Sample the original blast volume. Destruction order must not change shielding.
+    const occupied=new Set()
+    for(let y=Math.max(1,Math.floor(at.y-r));y<=Math.min(H-1,at.y+r);y++)for(let z=Math.max(0,Math.floor(at.z-r));z<=Math.min(D-1,at.z+r);z++)for(let x=Math.max(0,Math.floor(at.x-r));x<=Math.min(W-1,at.x+r);x++){
+      if(w.get(x,y,z))occupied.add(x+W*(z+D*y))
+    }
     for(let y=Math.max(1,Math.floor(at.y-r));y<=Math.min(H-1,at.y+r);y++)for(let z=Math.max(0,Math.floor(at.z-r));z<=Math.min(D-1,at.z+r);z++)for(let x=Math.max(0,Math.floor(at.x-r));x<=Math.min(W-1,at.x+r);x++){
       const t=w.get(x,y,z)
       if(!t)continue
       const d=Math.hypot(x+.5-at.x,y+.5-at.y,z+.5-at.z)
       if(d>r*(.85+.2*this.rand()))continue
+      let energy=1.32-.74*d/r
+      for(let i=1;i<d-.55;i++){
+        const f=i/d
+        if(occupied.has(Math.floor(at.x+(x+.5-at.x)*f)+W*(Math.floor(at.z+(z+.5-at.z)*f)+D*Math.floor(at.y+(y+.5-at.y)*f))))energy*=.64
+      }
       const id=w.hit(x,y,z,Math.max(1,damage*(1.48-d/r)))
-      if(id){this.broken(x,y,z,id,false,true,at);hits++}
+      if(id){this.broken(x,y,z,id,false,true,at,energy);hits++}
     }
     this.event('blast',{at,r});this.sfx('boom',at)
     this.event('shake',{amount:.18*clamp(1-pd/40,0,1)})
@@ -1146,7 +1163,7 @@ export class Game {
             this.banner('轨道阵列充能','6 秒后重构  ·  '+TITANS[a.champion].name+' 即将降临')
             this.sfx('chargeGrid')
           }else{
-            this.banner('区域已清空','已补给弹药和护盾  ·  {KeyU} 强化')
+            this.banner('区域已清空','已补给弹药和护盾')
             this.sfx('goal')
           }
         }

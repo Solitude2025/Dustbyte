@@ -1,4 +1,4 @@
-import {W,D,B,FLOOR as F} from './world.js'
+import {CORE as W,CORE as D,B,FLOOR as F} from './world.js'
 import {hash,point} from './core.js'
 
 // Skyworks. Every skybridge has a ground-level detour and every elevated

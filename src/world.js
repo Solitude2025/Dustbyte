@@ -1,7 +1,8 @@
 import {point,plus} from './core.js'
 import {generate} from './terrain.js'
 
-export const W=128, H=48, D=128, CHUNK=16, FLOOR=11, LAYER=W*D
+import {extendArena} from './districts.js'
+export const CORE=128, W=192, H=48, D=192, CHUNK=16, FLOOR=11, LAYER=W*D
 export const ci=(x,z)=>(x>>4)+(z>>4)*(W>>4)
 export const index=(x,y,z)=>x+W*z+LAYER*y
 export const coords=(i)=>point(i%W,Math.floor(i/LAYER),(Math.floor(i/W)%D))
@@ -45,7 +46,8 @@ export const MATERIALS=[B.plank,B.wall,B.steel,B.glass,B.lamp,B.charge,B.brick,B
 export const LUMINOUS= new Set([B.lamp,B.signal,B.ore,B.charge,B.ice,B.rune,B.spring])
 const ADJ=[1,-1,W,-W,LAYER,-LAYER]
 export class World{
-  constructor(region=0,seed=7421) {
+  constructor(region=0,seed=7421,layout=2) {
+    this.layout=layout
     this.region=region
     this.seed=seed
     this.data=new Uint8Array(LAYER*H)
@@ -65,6 +67,7 @@ export class World{
     this.scanId=0
     this.changes=null
     generate(this)
+    extendArena(this)
     this.ladders=this.decor.filter(o=>o.kind==='ladder')
     this.decorByChunk=new Map()
     this.dirtyDecor=new Set()

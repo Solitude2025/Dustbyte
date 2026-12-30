@@ -1,7 +1,7 @@
 import {REBUILD} from './progression.js'
 import {Game} from './game.js'
 import {Renderer} from './render.js'
-import {SETTINGS,STEP} from './core.js'
+import {SETTINGS,STEP,MODES,REGIONS} from './core.js'
 import {HUD} from './hud.js'
 import {Sound} from './audio.js'
 import {Controls} from './input.js'
@@ -36,6 +36,8 @@ class Application{
     this.last=0;this.acc=0;this.fps=60;this.lastSave=0;this.loss=false
     this.sim=new Game()
     this.view=new Renderer($('world'),this.settings)
+    const gl=this.view.renderer.getContext(),info=gl.getExtension('WEBGL_debug_renderer_info')
+    if(info&&read('settings')===null&&/SwiftShader|llvmpipe|Basic Render Driver/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)))this.settings.lighting=1
     this.hud=new HUD(this)
     this.menu=new Menus(this)
     this.controls=new Controls(this)
@@ -79,9 +81,10 @@ class Application{
     if(this.screen==='mission')this.menu.drawMissionMap()
   }
   feedback(){
+    this.audio.environment(this.sim,this.view)
     for(const e of this.sim.events){
       if(e.kind==='sound')this.audio.effect(e.name,e.at,this.sim.p)
-      else if(['puff','beam','shake','blast','tumble','clearFall','fracture','wreck','rupture','spray','rebuild'].includes(e.kind))this.view.effect(e)
+      else if(['puff','slashFX','muzzle','beam','shake','blast','tumble','clearFall','fracture','wreck','rupture','spray','rebuild'].includes(e.kind))this.view.effect(e)
       else this.hud.add(e)
     }
     this.sim.events.length=0
@@ -96,6 +99,10 @@ class Application{
     this.lastSave=this.sim.time
     $('deploy').querySelector('span').textContent=this.resumeKey?'继续游戏':'进入战场'
     $('modeSwitch').textContent=this.resumeKey?'新游戏':'切换模式'
+    const g=this.sim
+    const progress=g.mode===1?(g.wave.number?'第 '+g.wave.number+' 波':'准备中'):g.mode===0?'信标 '+g.count+'/3':'已建 '+g.stats.built+' 块'
+    $('homeLocation').textContent=REGIONS[g.region]+' · '+MODES[g.mode].name+(this.resumeKey?' · '+progress:'')
+    $('homeStatus').setAttribute('aria-label','战术地图 '+$('homeLocation').textContent)
     this.hud.clear()
   }
   startNew(opts){
@@ -198,6 +205,7 @@ class Application{
     this.audio.effect('click')
   }
   applyPrefs(name){
+    if(name==='blood')this.settings.fluid=this.settings.blood>0
     const s=this.settings
     if(name==='touch'||name==='all')this.touch=!!s.touch
     if(name==='detail'||name==='all'){
@@ -351,6 +359,7 @@ class Application{
         else run()
         break
       }
+      case 'replace':m.chooseSlot(id);break
       case 'import':$('import-save').click();break
       case 'export':{
         try{exportSave(id)}catch{this.hud.notify('导出失败，请确认该存档仍然存在')}

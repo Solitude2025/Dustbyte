@@ -1,4 +1,4 @@
-import {dist,clamp,TAU,PI,HOTBAR,GEAR,BRUSHES,MODES,REGIONS,keyName,movementLabel} from './core.js'
+import {dist,clamp,TAU,PI,HOTBAR,GEAR,BRUSHES,MODES,REGIONS,keyName} from './core.js'
 import {BLOCKS,B} from './world.js'
 import {REBUILD,population} from './progression.js'
 import {TITANS,isTitan,phase} from './titans.js'
@@ -68,10 +68,11 @@ export class HUD{
         '<div id="ammoBar"><i></i></div></div>'+
     '</section>'+
     '<div id="intro">'+
+      '<h1>尘境突袭</h1><button id="homeStatus" data-do="map" title="战术地图 M">'+icon('map')+'<span id="homeLocation"></span></button>'+
       '<button id="deploy" class="primary" data-do="start">'+icon('play')+'<span>进入战场</span></button>'+
-      '<div id="entryOpts"><button data-do="mode"><span id="modeSwitch">切换模式</span>'+icon('down')+'</button><b></b><button data-do="help">操作指南</button></div>'+
+      '<div id="entryOpts"><button data-do="mode"><span id="modeSwitch">切换模式</span></button><button data-do="saves">存档管理</button></div>'+
     '</div>'+
-    '<div id="coach" hidden></div><div id="alert" role="status" hidden></div>'+
+    '<div id="alert" role="status" hidden></div>'+
     '<div id="touch" hidden></div><div id="screens" hidden></div>'
     this.overlay=$('overlay');this.ctx=this.overlay.getContext('2d')
     this.slots=[...document.querySelectorAll('.slot')]
@@ -92,8 +93,6 @@ export class HUD{
     $('banner').hidden=true
     $('toastQueue').replaceChildren()
     $('context').hidden=true
-    $('coach').hidden=true
-    this.lastCoach=''
     this.lastToast=''
     this.alertTime=0;$('alert').hidden=true
     this.prevMode=null
@@ -104,8 +103,6 @@ export class HUD{
   }
   add(e){
     const now=this.app.sim.time
-    const key=code=>keyName(code,this.app.settings)
-    const label=text=>text.replace(/\{(Key[A-Z]|Space)\}/g,(_,k)=>key(k))
     switch(e.kind){
       case 'number':
         if(this.app.settings.numbers)this.float.push({...e,start:now,dx:(Math.random()-.5)*39})
@@ -114,9 +111,6 @@ export class HUD{
         this.frags.push({...e,start:now});this.frags=this.frags.slice(-3)
         break
       case 'toast':{
-        e.msg=label(e.msg)
-        if(this.app.touch&&e.msg.includes('飞行开启'))e.msg='飞行开启，跳跃上升，下蹲下降'
-        if(this.app.touch&&e.msg.includes('晶片足够'))e.msg='点击晶片强化装备'
         const item=this.toasts.find(t=>e.msg===t.msg)
         if(item)item.start=now
         else this.toasts.push({...e,start:now})
@@ -125,7 +119,7 @@ export class HUD{
       }
       case 'banner':{
         this.message={...e,start:now}
-        $('banner').hidden=false;$('banner').children[0].textContent=e.title;$('banner').children[1].textContent=label(e.detail)
+        $('banner').hidden=false;$('banner').children[0].textContent=e.title;$('banner').children[1].textContent=e.detail
         break
       }
     }
@@ -162,7 +156,7 @@ export class HUD{
     $('fps').hidden=!s.fps
     if(s.fps)write('fps',Math.round(this.app.fps)+' FPS')
     write('elapsed',timer(sim.time));write('kills',sim.stats.kills);write('shards',sim.sandbox?'∞':p.shards)
-    if(s.radar)this.radar.draw($('map'),sim)
+    if(s.radar&&this.app.state!=='ready')this.radar.draw($('map'),sim)
   }
   vitals(sim){
     const p=sim.p,k=p.slot,g=sim.gear
@@ -401,7 +395,6 @@ export class HUD{
     $('hud').hidden=!show
     $('intro').hidden=!ready||!!screen
     $('touch').hidden=!this.app.touch||state!=='playing'||!!screen
-    $('coach').hidden=!!screen||ready
     $('overlay').hidden=!show
     if(this.alertTime&&performance.now()>this.alertTime){$('alert').hidden=true;this.alertTime=0}
     if(!show)return
@@ -423,17 +416,15 @@ export class HUD{
     if(this.message&&now-this.message.start>2.68){this.message=null;$('banner').hidden=true}
     if(ready)return
     let context=''
-    const key=k=>keyName(k,this.app.settings)
-    if(p.slot===6&&this.app.settings.hints&&!sim.inspect&&!sim.slash&&!sim.wave.boss)context=this.app.touch?'瞄准键重击 · 换能键检视':'右键重击  ·  '+key('KeyF')+' 检视  ·  '+key('KeyO')+' 换款'
-    else if(p.slot===5&&sim.copyFrom){
+    if(p.slot===5&&sim.copyFrom){
       const {w,h,d,ok}=sim.copyBounds()
       context=w+'×'+h+'×'+d+(ok?'  选另一角':'  超出选区限制')
     }else if(p.slot===5&&sim.stamping){
-      context=sim.blueprint.cells.length+' 块  ·  '+(this.app.touch?'换能键':key('KeyR'))+' 旋转'
+      context=sim.blueprint.cells.length+' 块'
     }else if(p.slot===4||p.slot===5){
       const h=sim.trace(sim.eye,sim.aimDir,sim.sandbox?16:p.slot===4?6.5:8)
       if(h?.block)context=BLOCKS[h.block.tile][0]
-    }else if(!p.reload&&sim.gear.mag&&p.ammo[p.slot]===0)context=p.stock[p.slot]>0?key('KeyR')+'  换能':'储备耗尽'
+    }else if(!p.reload&&sim.gear.mag&&p.ammo[p.slot]===0)context=p.stock[p.slot]>0?'弹匣已空':'储备耗尽'
     if(sim.mode===0&&!sim.extraction&&this.app.settings.hints&&!p.reload&&p.slot!==5){
       const block=sim.w.trace(sim.eye,sim.aimDir,12)
       const base=block&&sim.targets.find(b=>b.hp>0&&block.y===b.y-1&&Math.abs(block.x+.5-b.x)<=1&&Math.abs(block.z+.5-b.z)<=1)
@@ -441,22 +432,18 @@ export class HUD{
     }
     if(!context&&sim.sandbox&&sim.region===5&&this.app.settings.hints&&sim.time<14&&p.slot<4&&
       sim.w.trace(sim.eye,sim.aimDir,30)?.tile===B.charge){
-      context=this.app.touch?'点开火键引爆能量罐':'左键引爆能量罐'
+      context='能量罐'
     }
-    if(!context&&sim.w.ladder(p)&&!p.fly)context=p.climbing?'攀爬中':this.app.touch?'向前攀爬':'面向梯子按 '+key('KeyW')+' 攀爬'
-    if(!context&&this.app.settings.hints&&p.onGround&&!p.fly&&p.slot<4&&Math.hypot(p.vx,p.vz)>3.2&&
-      sim.w.get(Math.floor(p.x),Math.floor(p.y-.03),Math.floor(p.z))===B.frozen){
-      context=this.app.touch?'冰面滑行  ·  按住下蹲减速':'冰面滑行  ·  按住 '+key('KeyC')+' 减速'
-    }
-    if(!context&&p.hp<35&&p.heal)context=(this.app.touch?'':key('KeyH')+'  ')+'使用修复包'
+    if(!context&&this.app.settings.hints&&p.climbing&&!p.fly)context='攀爬中'
+    if(!context&&p.hp<35&&p.heal)context='生命值过低'
     $('context').hidden=!context
     write('context',context)
-    const guide=$('coach')
-    const msg=this.app.touch?'':this.app.dragLook?'按住拖动转向   ·   方向键微调   ·   回车射击':
-      sim.time<7&&this.app.settings.hints?(sim.sandbox?key('KeyV')+' 飞行   ·   '+key('KeyB')+' 建造   ·   '+key('KeyK')+' 蓝图库   ·   '+key('KeyT')+' 召唤守卫':
-      movementLabel(this.app.settings)+' 移动   ·   '+key('ShiftLeft')+' 疾跑   ·   右键瞄准   ·   '+key('KeyB')+' 建造   ·   Esc 暂停'):''
-    if(this.lastCoach!==msg){guide.textContent=msg;this.lastCoach=msg}
-    guide.hidden=!msg||!!screen||p.slot>=5||p.aim
+    // Pointer-lock failure changes the controls. Announce it only once.
+    if(!this.dragNotified&&this.app.dragLook&&!this.app.touch&&this.app.settings.hints&&
+       !this.alertTime&&!screen&&state==='playing'){
+      this.dragNotified=true
+      this.notify('鼠标未锁定，拖动转向，回车射击')
+    }
   }
 }
 

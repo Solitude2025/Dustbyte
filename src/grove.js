@@ -1,4 +1,4 @@
-import {W,D,H,FLOOR as F,B} from './world.js'
+import {CORE as W,CORE as D,H,FLOOR as F,B} from './world.js'
 import {hash,point} from './core.js'
 
 // A separate, hand-planned map. Three approaches lead through the pyramid,

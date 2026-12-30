@@ -1,10 +1,11 @@
+import {fields,levels,options} from './lighting-options.js'
 import {TITANS} from './titans.js'
 import {BLADES,ACTIONS,MODES,TRAITS,LEVELS,REGIONS,point,clamp,keyName,movementLabel,ARENAS,BUILD_MAPS} from './core.js'
 import {B,BLOCKS,W,D} from './world.js'
 import {icon} from './icons.js'
 import {button,timer} from './hud.js'
 import {css,GRID} from './textures.js'
-import {slots,records,savePrefs,importSave,plans,importPlan} from './storage.js'
+import {slots,manualSlots,storeImport,read,records,savePrefs,importSave,plans,importPlan} from './storage.js'
 import {templates,thumbnail} from './plans.js'
 import {ROLES,FORCES,BADGES,badgeColor,moveSite,missionIssue} from './mission.js'
 import {MAX_RANK,REBUILD,rankCost,rankChange,rankText} from './progression.js'
@@ -34,6 +35,9 @@ export class Menus{
     this.parent='';this.previous='';this.confirm=null
     this.root.addEventListener('input',e=>this.change(e.target))
     this.root.addEventListener('change',async e=>{
+      if(e.target.dataset?.pref==='weather'&&this.refreshLevel){
+        this.refreshLevel=false;this.draw();return
+      }
       if(e.target.id==='import-plan'&&e.target.files.length){
         const file=e.target.files[0];e.target.value=''
         try{
@@ -48,7 +52,10 @@ export class Menus{
       try{
         const game=await importSave(file)
         if(app.screen!=='saves')return
-        this.ask('导入游戏进度',REGIONS[game.region]+'　'+MODES[game.mode].name+'　'+timer(game.time)+'。读取后将自动保存此进度。','导入并继续',()=>app.restore(game))
+        this.pendingSave=game
+        const free=manualSlots.find(key=>!read(key))
+        if(free)this.chooseSlot(free)
+        else this.draw()
       }catch{app.hud.notify('文件损坏或与当前版本不兼容，原进度已保留')}
     })
     this.root.addEventListener('click',e=>{
@@ -60,6 +67,23 @@ export class Menus{
         this.drawMap();app.audio.effect('ping')
       }
     })
+  }
+  chooseSlot(key){
+    const game=this.pendingSave
+    if(!game||!manualSlots.includes(key))return
+    const expected=read(key)
+    this.ask((expected?'替换':'导入至')+'手动存档 '+key.slice(-1),REGIONS[game.region]+'　'+MODES[game.mode].name+'　'+timer(game.time),
+      expected?'替换并继续':'导入并继续',()=>{
+        const result=storeImport(game,key,expected)
+        this.pendingSave=null
+        if(!result){
+          this.open('saves',this.prevParent)
+          this.app.hud.notify('未能写入，原存档已保留')
+          return
+        }
+        this.app.restore(game,key)
+        if(result==='temporary')this.app.hud.notify('存储空间不足，导入的存档仅本次有效')
+      })
   }
   open(name,from=null){
     const a=this.app
@@ -80,7 +104,9 @@ export class Menus{
     const a=this.app,prev=this.parent
     if(a.screen==='result')return
     if(this.capture){this.capture=null;this.draw();return}
+    if(a.screen==='saves'&&this.pendingSave){this.pendingSave=null;this.draw();return}
     if(a.screen==='confirm'){
+      this.pendingSave=null
       this.confirm=null
       if(this.previous==='result')return this.open('result','')
       a.screen=this.previous;this.parent=this.prevParent
@@ -96,7 +122,7 @@ export class Menus{
     if(this.focus&&document.contains(this.focus))this.focus.focus({preventScroll:true})
   }
   hide(){
-    this.capture=null;this.root.hidden=true;this.root.replaceChildren()
+    this.pendingSave=null;this.capture=null;this.root.hidden=true;this.root.replaceChildren()
     document.activeElement?.blur()
   }
   ask(title,detail,label,fn){
@@ -106,6 +132,9 @@ export class Menus{
   }
   frame(title,html,foot='',cls='',canClose=true){
     const owner=this.app.screen+(this.app.screen==='settings'?this.tab:'')
+    const active=document.activeElement
+    const action=this.root.contains(active)&&this.app.screen===this.lastScreen?active.dataset.do:null
+    this.lastScreen=this.app.screen
     const scroll=owner===this.lastOwner?this.root.querySelector('.menu-inner')?.scrollTop||0:0
     this.lastOwner=owner
     const panel='<section id="dialog" role="dialog" aria-modal="true" aria-label="'+title+'" class="'+cls+'">'+
@@ -113,11 +142,12 @@ export class Menus{
       '<div class="menu-inner">'+html+'</div>'+(foot?'<footer>'+foot+'</footer>':'')+'</section>'
     this.root.innerHTML=panel;this.root.hidden=false
     if(scroll)this.root.querySelector('.menu-inner').scrollTop=scroll
-    const first=this.root.querySelector('button.go:not([disabled])')||this.root.querySelector('button')
+    const retained=action&&this.root.querySelector('[data-do="'+action+'"]:not(:disabled)')
+    const first=retained||this.root.querySelector('button.go:not([disabled])')||this.root.querySelector('button')
     first?.focus({preventScroll:true})
   }
   draw(){
-    const a=this.app,sim=a.sim,p=sim.p,s=a.settings,screen=a.screen
+    const a=this.app,sim=a.sim,p=sim.p,screen=a.screen
     switch(screen){
       case 'pause':{
         const current=REGIONS[sim.region]+'　'+(sim.drill!==undefined?'首领演练':sim.trial?sim.mode===0?'自定义突袭':'沙盒试战':MODES[sim.mode].name)+'　'+timer(sim.time)
@@ -135,14 +165,14 @@ export class Menus{
         break
       }
       case 'drills':{
-        const cards=TITANS.map((k,i)=>'<button class="mode-card" data-do="practice-'+i+'">'+icon(['nova','rail','orb'][i])+'<div><b style="color:#'+k.light.toString(16)+'">'+k.name+'</b><p>'+k.skills.join('　/　')+'</p></div>'+icon('play')+'</button>').join('')
-        this.frame('首领演练','<div class="summary">'+REGIONS[this.selection.region]+'　·　'+LEVELS[this.selection.difficulty]+'　·　第 '+REBUILD+' 波</div><p>选择对手直接开战。演练使用独立地图和预设强化，不覆盖存档。</p><div class="mode-cards">'+cards+'</div>',btn('back','返回','back')+'<p>打击头部核心 · 半血后提速</p>','medium')
+        const cards=TITANS.map((k,i)=>'<button class="mode-card" data-do="practice-'+i+'">'+icon(['nova','rail','orb'][i])+'<div><b>'+k.name+'</b><p>'+k.skills.join('　/　')+'</p></div>'+icon('play')+'</button>').join('')
+        this.frame('首领演练','<div class="summary">'+REGIONS[this.selection.region]+'　·　'+LEVELS[this.selection.difficulty]+'　·　第 '+REBUILD+' 波</div><p>演练使用预设强化，进度不写入存档。</p><div class="mode-cards">'+cards+'</div>',btn('back','返回','back')+'<p>打击头部核心 · 半血后提速</p>','medium')
         break
       }
       case 'trial':{
         const levels=LEVELS.map((n,i)=>'<button data-do="trialDiff-'+i+'" class="'+(i===this.trialDifficulty?'chosen':'')+'" aria-pressed="'+(i===this.trialDifficulty)+'">'+n+'</button>').join('')
-        this.frame('沙盒试战','<div class="summary">'+REGIONS[sim.region]+'　·　无尽生存</div><p>从脚下的地面开始，抵御一波波机械守卫。试战使用初始装备，随时可以返回原沙盒。</p><h2>难度</h2><div class="switcher">'+levels+'</div>'+
-          '<div class="mission-link">'+btn('mission','自定义信标突袭','beacon','accent')+'<p>也可以自己设置出生点、信标和撤离点。</p></div>',btn('back','返回','back')+primary('launchTrial','生存试战'),'small')
+        this.frame('沙盒试战','<div class="summary">'+REGIONS[sim.region]+'　·　无尽生存</div><p>从当前位置出发，使用初始装备。试战不会改动沙盒。</p><h2>难度</h2><div class="switcher">'+levels+'</div>'+
+          '<div class="mission-link">'+btn('mission','自定义信标突袭','beacon','accent')+'<p>可调整出生点、信标和撤离点。</p></div>',btn('back','返回','back')+primary('launchTrial','开始试战'),'small')
         break
       }
       case 'mission':this.missionEditor();break
@@ -170,8 +200,8 @@ export class Menus{
         }).join('')
         const buttons=[1,10,100,MAX_RANK].map(n=>'<button data-do="batch-'+n+'" class="'+(this.batch===n?'chosen':'')+'" aria-pressed="'+(this.batch===n)+'">'+(n===MAX_RANK?'最大':'×'+n)+'</button>').join('')
         const w=sim.wave,scale=sim.waveScale
-        const info=sim.mode===1&&w.number?'第 '+w.number+' 波　守卫生命 ×'+scale.hp.toFixed(2)+'　攻击 ×'+scale.attack.toFixed(2)+'　'+(w.rebuild?'阵列充能中':'第 '+(w.number+REBUILD-w.number%REBUILD)+' 波后重构'):'命中守卫头部或蜂鸟核心可触发暴击'
-        this.frame('装备强化','<div class="readout"><span>'+icon('crystal')+' 晶片 '+(sim.sandbox?'∞':p.shards)+'</span><div class="switcher">'+buttons+'</div></div><div class="upgrades">'+list+'</div><p class="intel">'+info+'</p>',btn('back','返回','back')+'<p>上限 '+MAX_RANK+' 级 · 按余额购买</p>','medium forge')
+        const info=sim.mode===1&&w.number?'第 '+w.number+' 波　守卫生命 ×'+scale.hp.toFixed(2)+'　攻击 ×'+scale.attack.toFixed(2)+'　'+(w.rebuild?'阵列充能中':'第 '+(w.number+REBUILD-w.number%REBUILD)+' 波后重构'):''
+        this.frame('装备强化','<div class="readout"><span>'+icon('crystal')+' 晶片 '+(sim.sandbox?'∞':p.shards)+'</span><div class="switcher">'+buttons+'</div></div><div class="upgrades">'+list+'</div>'+(info?'<p class="intel">'+info+'</p>':''),btn('back','返回','back')+'<p>上限 '+MAX_RANK+' 级 · 按余额购买</p>','medium forge')
         break
       }
       case 'materials':{
@@ -185,10 +215,8 @@ export class Menus{
           const style='background-color:'+css(BLOCKS[t][1])+';background-position:'+(pos%GRID)*step+'% '+Math.floor(pos/GRID)*step+'%'
           return '<button data-do="mat-'+i+'" class="material '+(p.material===i?'chosen':'')+'" aria-pressed="'+(p.material===i)+'"><i style="'+style+'"></i><span>'+BLOCKS[t][0]+'</span></button>'
         }).join('')
-        const note=filter===4?'弹跳板自动起跳，按住'+(a.touch?'下蹲':keyName('KeyC',s))+'可停留，河冰可滑行':'选择材料后切换至构筑器'
-        this.frame('建造材料','<div class="readout"><span>可用方块 '+(sim.sandbox?'∞':p.blocks)+'</span><span>'+note+'</span></div>'+tabs+'<div class="materials">'+cells+'</div>',
-          (sim.sandbox?btn('plans','蓝图库'+(a.touch?'':'  '+keyName('KeyK',s)),'cube','accent'):'')+
-          '<p>'+(a.touch?'开火键放置，瞄准键回收':'左键放置　右键回收　'+keyName('KeyR',s)+' 切换材料')+'</p>'+btn('back','返回','back'),'wide inventory')
+        this.frame('建造材料','<div class="readout"><span>可用方块 '+(sim.sandbox?'∞':p.blocks)+'</span></div>'+tabs+'<div class="materials">'+cells+'</div>',
+          (sim.sandbox?btn('plans','蓝图库','cube','accent'):'')+btn('back','返回','back'),'wide inventory')
         const grid=this.root.querySelector('.materials')
         if(this.atlasURL)grid.style.setProperty('--tiles','url("'+this.atlasURL+'")')
         grid.style.setProperty('--texture-size',GRID*100+'%')
@@ -206,7 +234,7 @@ export class Menus{
       case 'result':{
         const won=sim.status==='won',down=sim.status==='down',stats=sim.stats
         if(sim.drill!==undefined){
-          this.frame(won?'首领击破':'演练结束','<div class="summary">'+TITANS[sim.drill].name+'　·　'+timer(sim.time)+'</div><p>演练结束，原有游戏进度已保留。</p>',btn('home','返回起始界面')+primary('retryBoss','再次演练'),'medium',false)
+          this.frame(won?'首领击破':'演练结束','<div class="summary">'+TITANS[sim.drill].name+'　·　'+timer(sim.time)+'</div><p>原有游戏进度已保留。</p>',btn('home','返回起始界面')+primary('retryBoss','再次演练'),'medium',false)
           break
         }
         const title=won?'撤离成功':down?'机体离线':sim.trial?'试战结束':sim.mode===1?'防线失守':'行动结束'
@@ -245,7 +273,7 @@ export class Menus{
     this.app.saveNow();this.draw()
   }
   drawPlans(){
-    const a=this.app,g=a.sim,current=g.blueprint
+    const current=this.app.sim.blueprint
     this.books=plans()
     this.designs=[...templates.map(t=>t.plan),...this.books.map(s=>s.plan),current]
     const art=b=>'<img src="'+thumbnail(b)+'" alt="">'
@@ -259,25 +287,33 @@ export class Menus{
         '<button class="keep" data-do="keepPlan-'+i+'" '+(current?'':'disabled')+'>'+(b?'替换':'存入当前蓝图')+'</button></div>'
     }).join('')
     const active=current?'<div class="current">'+art(current)+'<div><b>当前蓝图</b><small>'+dim(current)+'</small></div>'+btn('applyPlan-8','使用','','accent')+btn('exportPlan','导出')+'</div>':
-      '<p>'+(a.touch?'在构筑器中点两次「复制」，选中建筑的两个对角。':'对准建筑的两个对角，分别按 '+keyName('KeyN',a.settings)+' 复制。')+'也可直接选择下方的预制建筑。</p>'
+      ''
     this.frame('蓝图库',active+
       '<input type="file" id="import-plan" accept=".json,application/json" hidden>'+
       '<h2>预制建筑</h2><div class="designs">'+stock+'</div><h2>跨地图收藏</h2><div class="designs">'+mine+'</div>',
-      btn('back','返回','back')+'<p>选择蓝图后，用'+(a.touch?'换能键':' '+keyName('KeyR',a.settings)+' ')+'旋转</p>'+btn('importPlan','导入蓝图','save','accent'),'wide library')
+      btn('back','返回','back')+btn('importPlan','导入蓝图','save','accent'),'wide library')
   }
   saves(){
     const {app:a}=this,active=a.state!=='ready'
-    const list=slots().map(({key,meta,temporary})=>{
+    const replace=!!this.pendingSave
+    const list=slots().map(({key,meta,temporary,occupied})=>{
       const auto=key.startsWith('auto'),manual=key.startsWith('slot')
-      if(!meta&&!manual)return ''
-      const title=manual?'手动存档 '+key.slice(-1):auto?MODES[meta.mode].name+' · 自动':'上一次进度'
-      const desc=meta?REGIONS[meta.region]+'　'+modeLine(meta)+'　'+timer(meta.time):'空存档'
-      const stamp=meta?(temporary?'仅本次有效，请导出':fmtTime(meta.saved)):''
+      if(replace&&!manual)return ''
+      if(!meta&&!occupied){
+        if(!manual)return ''
+        if(!active&&!replace)return '<div class="save empty"><b>手动存档 '+key.slice(-1)+'</b><span>空</span></div>'
+        return '<button class="save empty" data-do="'+(replace?'replace-':'save-')+key+'"><b>手动存档 '+key.slice(-1)+'</b><span>'+(replace?'导入到这里':'保存到这里')+'</span></button>'
+      }
+      const title=manual?'手动存档 '+key.slice(-1):auto?(meta?MODES[meta.mode].name:'未知模式')+' · 自动':'上一次进度'
+      const desc=!meta?'存档信息异常':REGIONS[meta.region]+'　'+modeLine(meta)+'　'+timer(meta.time)
+      const stamp=temporary?'仅本次有效，请导出':meta?fmtTime(meta.saved):''
+      if(replace)return '<button type="button" class="save slot-choice" data-do="replace-'+key+'"><div><b>'+title+'</b><p>'+desc+'</p><small>'+stamp+'</small></div><span>替换</span></button>'
       return '<div class="save"><div><b>'+title+'</b><p>'+desc+'</p><small>'+stamp+'</small></div><div>'+
-        (active&&manual?btn('save-'+key,'保存'):'')+
-        (meta?btn('export-'+key,'导出')+btn('load-'+key,'读取','','accent'):'')+'</div></div>'
+        (active&&manual?btn('save-'+key,'覆盖存档'):'')+
+        btn('export-'+key,'导出')+btn('load-'+key,'读取','','accent')+'</div></div>'
     }).join('')
-    this.frame('存档管理','<p>三种模式分别自动保存。导出文件可在其他浏览器恢复进度。</p><input type="file" id="import-save" accept=".json,application/json" hidden><div class="saves">'+list+'</div>',btn('back','返回','back')+btn('import','导入文件')+(active?btn('saveNow','立即保存','save','go'):''),'medium save-dialog')
+    if(replace)return this.frame('存档已满，选择要替换的存档','<div class="saves replace-list">'+list+'</div>',btn('back','取消'),'medium save-dialog')
+    this.frame('存档管理','<input type="file" id="import-save" accept=".json,application/json" hidden><div class="saves">'+(list||'<p>暂无存档</p>')+'</div>',btn('back','返回','back')+btn('import','导入文件')+(active?btn('saveNow','立即保存','save','go'):''),'medium save-dialog')
   }
   drawMap(){
     const sim=this.app.sim,p=sim.p
@@ -295,7 +331,7 @@ export class Menus{
     this.frame('选择战场','<div class="choice-layout"><div class="mode-cards">'+cards+'</div>'+
       '<div class="choose-right"><h2>区域</h2><div class="regions">'+maps+'</div>'+
       (mode===2?'<p>'+(['自由飞行，拆掉哨站或改造整座峡谷。','沿货运轨道建桥，探索矿井和厂房。','夜间可开照明，沿晶石天桥穿过盆地。','用网格对齐建筑，试试蓝图库中的预制小屋。','穿过林间遗迹，用弹跳板登上神殿。','入场后直接开火，观察高架控制室坍塌。','沿冰渠滑过拱桥，在钟楼和红瓦屋顶之间跳跃。'][region])+'</p>':'<h2>难度</h2><div class="switcher">'+levels+'</div><p>'+(mode===0?'重返战场次数 '+[5,3,1][difficulty]:['守卫伤害较低','标准强度','守卫火力更强'][difficulty])+'</p>')+
-      '<div class="record">'+icon('flag')+tag+'</div></div></div>',
+      ((mode===1?best.wave:mode===2?best.broken:best.time||best.kills)?'<div class="record">'+tag+'</div>':'')+'</div></div>',
       btn('saves','存档管理','save')+(mode===1?btn('drills','首领演练','','accent'):'')+primary('new','开始游戏'),'wide')
   }
   help(){
@@ -310,28 +346,33 @@ export class Menus{
       [key('KeyV'),'沙盒飞行'],[key('KeyT'),'召唤守卫'],[key('KeyE'),'建材选择'],[key('KeyY'),'沙盒笔刷'],
       [key('KeyN'),'蓝图取点 / 收起'],[key('KeyR'),'旋转蓝图'],[key('KeyK'),'蓝图库 / 跨地图收藏'],['Ctrl + Z / Y','沙盒撤销 / 重做'],[key('KeyX'),'上次装备'],['Esc / Tab','暂停'],['P','切换声音']
     ]
-    const text=this.app.touch?'左侧摇杆移动，右侧滑动转向。按住开火键连续射击，点击装备槽切换装备。':'移动中点按 '+sprintLabel(s)+' 开始疾跑。保持任意方向键就能持续疾跑，松开全部方向键结束。'
+    const text=this.app.touch?'左侧摇杆移动，右侧滑动转向。持刀时再次点刀具换款，瞄准键重击，换能键检视。':'移动中点按 '+sprintLabel(s)+' 开始疾跑。保持任意方向键就能持续疾跑，松开全部方向键结束。'
     this.frame('操作指南','<p>'+text+'</p><div class="controls">'+list.map(([k,t])=>'<div><kbd>'+k+'</kbd><span>'+t+'</span></div>').join('')+'</div>'+
-      '<div class="tips"><p>命中守卫头部或蜂鸟核心，伤害为基础值的 1.86 倍，普通命中为 0.96 倍。无尽生存每 '+REBUILD+' 波重构一次，随机出现一名首领。半血后攻击加速。地图恢复到开局布局，强化与波次保留。</p><p>打碎绿色物资箱获取补给，击中红色能量罐会引发连锁爆炸。拆空信标底部 3×3 格内的支撑也能摧毁信标。</p><p>选 5 使用离子长弓，6 使用熔核发射器，'+key('Digit7')+' 拆除方块，'+key('Digit8')+' 搭建掩体。按住 '+key('KeyC')+' 可钻过一格高的通道。飞行时用 '+key('Space')+' 上升、'+key('KeyC')+' 下降。</p><p>沙盒中对准建筑的两个对角，分别按 '+key('KeyN')+' 复制。'+key('KeyR')+' 旋转，左键放置，'+key('KeyY')+' 切换笔刷。选区每边最多 24 格，体积最多 4096 格。</p><p>沙盒中暂停后选「在此地图试战」，可挑战生存波次，或自定义信标、守卫和撤离点。</p></div>',
+      '<div class="tips"><p>命中守卫头部或蜂鸟核心，伤害为基础值的 1.86 倍，普通命中为 0.96 倍。无尽生存每 '+REBUILD+' 波重构一次，随机出现一名首领。半血后攻击加速。地图恢复到开局布局，强化与波次保留。</p><p>打碎绿色物资箱获取补给，击中红色能量罐会引发连锁爆炸。拆空信标底部 3×3 格内的支撑也能摧毁信标。</p><p>选 5 使用离子长弓，6 使用熔核发射器，'+key('Digit7')+' 拆除方块，'+key('Digit8')+' 搭建掩体。按住 '+key('KeyC')+' 可钻过一格高的通道。飞行时用 '+key('Space')+' 上升、'+key('KeyC')+' 下降。</p><p>复制建筑时，选中两个对角。选区每边最多 24 格，体积最多 4096 格。</p><p>沙盒中暂停后选「在此地图试战」，可挑战生存波次，或自定义信标、守卫和撤离点。</p></div>',
       btn('settings','自定义按键','gear')+primary(this.app.state==='ready'?'start':'resume',this.app.state==='ready'?'进入战场':'继续游戏'),'wide')
   }
   settings(){
     const a=this.app,s=a.settings
-    const tabs=[['play','游戏'],['sound','声音与画面'],['blades','刀具'],['keys','按键']]
-    const tabHTML='<div class="switcher tabs">'+tabs.map(([k,t])=>'<button data-do="tab-'+k+'" class="'+(this.tab===k?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
-    const slider=(name,key,lo=0,hi=100)=>row(name,'<div class="slider"><input aria-label="'+name+'" type="range" data-pref="'+key+'" value="'+s[key]+'" min="'+lo+'" max="'+hi+'"><output>'+s[key]+'</output></div>')
-    const toggle=(name,key)=>row(name,'<button role="switch" aria-label="'+name+'" aria-checked="'+!!s[key]+'" class="toggle" data-do="toggle-'+key+'"><i></i></button>')
-    const select=(name,key,names)=>row(name,'<div class="switcher">'+names.map((n,i)=>'<button class="'+(i===s[key]?'chosen':'')+'" data-do="pick-'+key+'-'+i+'">'+n+'</button>').join('')+'</div>')
+    const tabs=[['play','游戏'],['sound','声音与画面'],['light','光影'],['blades','刀具'],['keys','按键']]
+    const tabHTML='<div class="switcher tabs">'+tabs.map(([k,t])=>'<button aria-pressed="'+(this.tab===k)+'" data-do="tab-'+k+'" class="'+(this.tab===k?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
+    const slider=(name,key,lo=0,hi=100,value=s[key])=>row(name,'<div class="slider"><input aria-label="'+name+'" type="range" data-pref="'+key+'" value="'+value+'" min="'+lo+'" max="'+hi+'"><output>'+value+'</output></div>')
+    const toggle=(name,key)=>'<button role="switch" aria-label="'+name+'" aria-checked="'+!!s[key]+'" class="setting-row switch-row" data-do="toggle-'+key+'"><span>'+name+'</span><i class="toggle"></i></button>'
+    const select=(name,key,names)=>row(name,'<div class="switcher">'+names.map((n,i)=>'<button class="'+(i===s[key]?'chosen':'')+'" aria-pressed="'+(i===s[key])+'" data-do="pick-'+key+'-'+i+'">'+n+'</button>').join('')+'</div>')
     let contents=''
     if(this.tab==='play')contents=slider('视角灵敏度','sens',1)+slider('垂直视野','fov',55,100)+select('准星','cross',['白色','青绿','红点'])+
       (a.desktop?'':toggle('进入游戏时全屏','immersive'))+toggle('原始鼠标输入','rawMouse')+toggle('反转纵向视角','invert')+toggle('小地图','radar')+toggle('方向刻度','compass')+toggle('伤害数字','numbers')+toggle('操作提示','hints')+toggle('触屏控制','touch')
-    if(this.tab==='blades')contents='<p>四款刀具轻击 98，重击 224，攻击距离均为 3.85 格。持刀移动速度提高 18%。</p><div class="blade-list">'+BLADES.map((k,i)=>
-      '<button data-do="pick-blade-'+i+'" class="action '+(s.blade===i?'chosen':'')+'" aria-pressed="'+(s.blade===i)+'" style="--edge:#'+k.edge.toString(16).padStart(6,'0')+'">'+icon('blade'+i,'blade-art')+'<span>'+k.name+'<small>'+k.move+(s.blade===i?'　✓ 已装备':'')+'</small></span></button>').join('')+'</div><p>'+(a.touch?'点第三格切刀，再点换款。开火键轻击，瞄准键重击，换能键检视。':'3 切刀　'+keyName('KeyO',s)+' 换款　'+keyName('KeyF',s)+' 检视　左键轻击　右键重击')+'</p>'
+    if(this.tab==='blades')contents='<p class="blade-info"><span>轻击 98　重击 224</span><span>距离 3.85 格　移速 +18%</span></p><div class="blade-list">'+BLADES.map((k,i)=>
+      '<button data-do="pick-blade-'+i+'" class="action '+(s.blade===i?'chosen':'')+'" aria-pressed="'+(s.blade===i)+'">'+icon('blade'+i,'blade-art')+'<span>'+k.name+'<small>'+k.move+'</small></span></button>').join('')+'</div>'
     if(this.tab==='sound')contents=slider('主音量','volume')+slider('背景音乐','music')+select('渲染清晰度','detail',['流畅','标准','精细'])+
-      select('碎块物理','fragments',['关闭','精简','丰富'])+toggle('红色冷却液','fluid')+toggle('镜头晃动','shake')+toggle('帧率显示','fps')+
-      '<p>画面使用像素采样。帧率较低时可以选择流畅模式。</p>'
+      select('碎块物理','fragments',['关闭','精简','丰富'])+toggle('镜头晃动','shake')+toggle('帧率显示','fps')
+    if(this.tab==='light'){
+      contents='<div class="light-level">'+select('光影档位','lighting',levels)+'</div>'
+      contents+=slider('场景细节','weather',0,100,options(s).weather)
+      if(s.lighting===5)contents+=fields.filter(([k])=>k!=='weather').map(([key,label,limit])=>Array.isArray(limit)?
+        select(label,key,limit):slider(label,key,0,limit||100)).join('')
+    }
     if(this.tab==='keys'){
-      contents='<p>选择一项后按新键，冲突时互换，Esc 取消。移动中点按 '+sprintLabel(s)+' 疾跑，松开全部方向键结束。</p><div class="controls keys-edit">'+
+      contents='<p>选中操作后按新键。按键冲突时自动互换，Esc 取消。</p><div class="controls keys-edit">'+
         ACTIONS.map(([name,code])=>'<button class="'+(this.capture===code?'binding':'')+'" data-do="bind-'+code+'"><span>'+name+'</span><kbd>'+(this.capture===code?'按键…':keyName(s.bindings[code]||code))+'</kbd></button>').join('')+'</div>'
     }
     this.frame('游戏设置',tabHTML+'<div class="settings-body">'+contents+'</div>',btn('resetPrefs','恢复默认','reset')+primary('back','完成','check'),'medium settings')
@@ -351,6 +392,10 @@ export class Menus{
   change(el){
     if(!el.dataset.pref)return
     const name=el.dataset.pref
+    if(name==='weather'&&this.app.settings.lighting!==5){
+      Object.assign(this.app.settings,options(this.app.settings),{lighting:5})
+      this.refreshLevel=true
+    }
     this.app.settings[name]=+el.value
     el.nextElementSibling.textContent=el.value
     this.app.applyPrefs(name)
