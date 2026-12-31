@@ -91,6 +91,21 @@ export class Ambience{
       else this.wind(t+.38,98,.39,pan,3.3)
       this.note(t+.43,71,35,2.7,.079,pan,'triangle')
     }
+    if(g.w.modern&&t>=(this.localAt||0)){
+      this.localAt=t+.84
+      const p=g.p,sites=g.w.machines
+      for(const o of sites){
+        const dx=o.x-p.x,dz=o.z-p.z,d=Math.hypot(dx,dz,o.y-p.y)
+        if(d>55)continue
+        const pan=(dx*Math.cos(p.yaw)+dz*Math.sin(p.yaw))/(d+.1)
+        const gain=.15*(1-d/55)**2
+        if(o.kind==='falls')this.wind(t,2600,gain,pan,1.7)
+        else{
+          this.wind(t,390,gain*.54,pan,1.15)
+          this.note(t,72,63,.65,gain*.36,pan,'triangle')
+        }
+      }
+    }
     if(t<this.event)return
     const pan=(Math.random()-.5)*1.68
     this.event=t+7+Math.random()*12

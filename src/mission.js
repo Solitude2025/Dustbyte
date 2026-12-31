@@ -13,13 +13,14 @@ export function initialMission(w){
     :[w.start,...w.targets,w.exit].map(cloneSite)
   return {sites,guards:1}
 }
-export function validMission(m){
+export function validMission(m,{W:width=W,H:height=H,D:depth=D}={}){
   return m&&[0,1,2].includes(m.guards)&&Array.isArray(m.sites)&&m.sites.length===5&&m.sites.every(
     p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.z)&&Number.isInteger(p.x-.5)&&Number.isInteger(p.z-.5)&&Number.isInteger(p.y)&&
-      p.x>=.5&&p.z>=.5&&p.x<W&&p.z<D&&p.y>=1&&p.y<=H)
+      p.x>=.5&&p.z>=.5&&p.x<width&&p.z<depth&&p.y>=1&&p.y<=height)
 }
 export function siteError(w,sites,i,at=sites[i]){
   const {x,y,z}=at,beacon=i>0&&i<4
+  if(w.voidY&&y<=w.voidY)return "请选择云层上方的落脚点"
   const tile=w.get(Math.floor(x),y-1,Math.floor(z))
   if(!tile)return '下方已挖空，请重新选点'
   if(tile===B.spring)return '请选择弹跳板以外的落脚点'
@@ -32,7 +33,7 @@ export function siteError(w,sites,i,at=sites[i]){
 }
 export function moveSite(sim,i,x,z,fromPlayer=false){
   if(!sim.sandbox||!Number.isInteger(i)||!ROLES[i])return '请选择要移动的点位'
-  if(!Number.isFinite(x)||!Number.isFinite(z)||x<0||z<0||x>=W||z>=D)return '请在地图范围内选点'
+  if(!Number.isFinite(x)||!Number.isFinite(z)||x<0||z<0||x>=sim.w.W||z>=sim.w.D)return '请在地图范围内选点'
   x=Math.floor(x)+.5;z=Math.floor(z)+.5
   const y=fromPlayer?sim.w.surface(x,z,sim.p.y):sim.w.top(x,z)
   const at=point(x,y,z),sites=sim.mission.sites
@@ -41,7 +42,7 @@ export function moveSite(sim,i,x,z,fromPlayer=false){
   return error
 }
 export function missionIssue(sim){
-  if(!sim.sandbox||!validMission(sim.mission))return '试战布局无效'
+  if(!sim.sandbox||!validMission(sim.mission,sim.w))return '试战布局无效'
   for(let i=0;i<5;i++){
     const error=siteError(sim.w,sim.mission.sites,i)
     if(error)return ROLES[i]+'　'+error

@@ -35,10 +35,11 @@ const tones={
   [B.ore]:[8,58,96],[B.spring]:[8,80,114],[B.ice]:[12,40,76]
 }
 export class BounceField {
-  constructor(){
+  constructor(size={W,H,D}){
+    this.size=size;const {W:width,H:height,D:depth}=size
     this.chunks=new Map()
-    this.acc=new Int32Array(W*H*D/2)
-    this.texture=new T.Data3DTexture(new Uint8Array(this.acc.length),W/2,H/2,D/2)
+    this.acc=new Int32Array(width*height*depth/2)
+    this.texture=new T.Data3DTexture(new Uint8Array(this.acc.length),width/2,height/2,depth/2)
     this.texture.magFilter=this.texture.minFilter=T.LinearFilter
     this.texture.needsUpdate=true
   }
@@ -51,6 +52,7 @@ export class BounceField {
     this.texture.needsUpdate=true
   }
   apply(list,sign){
+    const {W,D,H}=this.size
     const a=this.acc,out=this.texture.image.data
     for(let i=0;i<list.length;i+=4){
       const x=list[i]*.5-.25,y=list[i+1]*.5-.25,z=list[i+2]*.5-.25
@@ -77,7 +79,7 @@ export const atmosphere=`
   uniform vec3 dustColor;
   uniform float nightMix;
   vec3 bounceAt(vec3 p){
-    return texture(irradiance,p/vec3(${W}.,${H}.,${D}.)).rgb;
+    return texture(irradiance,p/(2.*vec3(textureSize(irradiance,0)))).rgb;
   }
   vec3 haze(vec3 color,vec3 p){
     vec3 trace=p-cameraPosition;

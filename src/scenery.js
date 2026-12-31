@@ -79,6 +79,7 @@ export function dressFace(batch,tile,x,y,z,normal,region){
 // Camera-relative volume with world-anchored points. Wrap only at the fading
 // perimeter, so moving the camera never drags snow or sparks across the scene.
 export function drift(scene,region,weather,roof){
+  const {width:W,height:D}=roof.image
   const geo=new T.BufferGeometry(),R=rand(5377+region)
   const snow=region===6
   const xyz=new Float32Array((snow?16000:region<2?6400:664)*3)

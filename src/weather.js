@@ -10,6 +10,7 @@ export function weatherSystem(view){
   const night=region===2,leaves=region===4,rain=night||leaves,snow=region===6
   const sand=region<=1,flashes=rand(973)
   const reduced=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches
+  const {W,D}=world
   const roof=new T.DataTexture(world.roof,W,D,T.RedFormat)
   roof.needsUpdate=true
   pal.common.canopy.value=roof

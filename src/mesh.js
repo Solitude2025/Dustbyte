@@ -223,8 +223,8 @@ export const WORLD_FRAG=`
     #endif
   }
 `
-export function makePalette(region){
-  const sky=skies[region],tex=atlas(),bounce=new BounceField()
+export function makePalette(region,world){
+  const sky=skies[region],tex=atlas(),bounce=new BounceField(world)
   const blank=new T.DataTexture(new Uint8Array([255,255,255,255]),1,1)
   blank.needsUpdate=true
   const common={
@@ -374,14 +374,18 @@ class ReliefBuffer extends FaceBuffer {
 }
 const relief=new ReliefBuffer()
 export function detailBuffer(){relief.count=0;return relief}
+function opaqueAt(w,x,y,z){const t=w.get(x,y,z);return t&&t!==B.glass}
+function enclosed(w,x,y,z){
+  return opaqueAt(w,x,y+1,z)&&opaqueAt(w,x,y-1,z)&&opaqueAt(w,x-1,y,z)&&opaqueAt(w,x+1,y,z)&&opaqueAt(w,x,y,z-1)&&opaqueAt(w,x,y,z+1)
+}
 const opaque=new FaceBuffer()
 export function terrainMesh(world,cx,cz,windowBatch=null,details=null){
   const sky=skies[world.region],night=world.region===2
   opaque.count=0
   const ice=new Map(),emitters=[]
-  const {data,damage,roof}=world
+  const {W,D,index,inside,damage,roof}=world
   const dx=cx*CHUNK,dz=cz*CHUNK
-  const solid=(x,y,z)=>inside(x,y,z)&&data[index(x,y,z)]?1:0
+  const solid=(x,y,z)=>world.get(x,y,z)?1:0
   const corner=(x,y,z,{oa,ob,oc})=>{
     const a=solid(x+oa[0],y+oa[1],z+oa[2]),b=solid(x+ob[0],y+ob[1],z+ob[2])
     return a&&b?3:a+b+solid(x+oc[0],y+oc[1],z+oc[2])
@@ -389,19 +393,20 @@ export function terrainMesh(world,cx,cz,windowBatch=null,details=null){
   const facet=[.775,1.005,1.055,.52,.91,.69]
   for(let z=dz;z<dz+CHUNK;z++) for(let x=dx;x<dx+CHUNK;x++) {
     const end=roof[x+z*W]
-    for(let y=0;y<end;y++){
-      const idx=index(x,y,z),tile=data[idx]
+    const h=world.terrain,i=x+z*W
+    const low=h&&x>0&&z>0&&x<W-1&&z<D-1?Math.min(h[i],h[i-1],h[i+1],h[i-W],h[i+W])-1:0
+    for(let y=Math.max(0,low);y<end;y++){
+      const idx=index(x,y,z),tile=world.get(x,y,z)
       if(!tile)continue
       // Skip enclosed voxels before considering per-face lighting.
-      if(y>0&&y+1<end&&x>0&&x<W-1&&z>0&&z<D-1&&data[idx-1]&&data[idx+1]&&data[idx-W]&&data[idx+W]&&data[idx-W*D]&&data[idx+W*D]
-        &&data[idx-1]!==B.glass&&data[idx+1]!==B.glass&&data[idx-W]!==B.glass&&data[idx+W]!==B.glass&&data[idx-W*D]!==B.glass&&data[idx+W*D]!==B.glass)continue
+      if(y>0&&y+1<end&&enclosed(world,x,y,z))continue
       const noise=(hash(x,y,z)-.5)*(tile===B.sand?.074:tile<=B.brown?.128:.05)
       const stage=damage.has(idx)?(damage.get(idx)>BLOCKS[tile][2]*.5?2:1):0
       const glow=LUMINOUS.has(tile)&&tile!==B.charge
       if(glow)emitters.push(x,y,z,tile)
       for(let face=0;face<6;face++){
         const {n,verts}=FACES[face],X=x+n[0],Y=y+n[1],Z=z+n[2]
-        if(Y<0||(X<0||Z<0||X>=W||Z>=D)&&y===0)continue
+        if(world.voidY&&y===0||Y<0||(X<0||Z<0||X>=W||Z>=D)&&y===0)continue
         const next=world.get(X,Y,Z)
         if(next&&(next!==B.glass||tile===B.glass))continue
         if(details&&!next&&tile>=B.sand)dressFace(details,tile,x,y,z,n,world.region)
@@ -425,7 +430,7 @@ export function terrainMesh(world,cx,cz,windowBatch=null,details=null){
           for(const off of lampTable){
             const i=X+off[0]*2,j=Y+off[1]*2,k=Z+off[2]*2
             if(!inside(i,j,k))continue
-            const t=data[index(i,j,k)]
+            const t=world.get(i,j,k)
             if(t===B.lamp||t===B.signal||t===B.ore||t===B.rune){power=.41;break}
           }
           if(power){r+=power;g+=power*.78;b+=power*.34}
@@ -449,7 +454,7 @@ export function terrainMesh(world,cx,cz,windowBatch=null,details=null){
           windowBatch.quad(coords,cols,tileUV,shades[0]+shades[2]>shades[1]+shades[3])
         }else if(glow)opaque.face(x,y,z,r,g,b,verts,tileUV,0,0,0,0)
         else opaque.face(x,y,z,r,g,b,verts,tileUV,corner(x,y,z,verts[0]),corner(x,y,z,verts[1]),
-          corner(x,y,z,verts[2]),corner(x,y,z,verts[3]),shadow,mirror?.5:(night||world.region===4)&&face===2&&(Y===11||!night)&&!inset?.75:tile===B.vine||tile===B.leaf||tile===B.ivy||tile===B.crown?.25:0)
+          corner(x,y,z,verts[2]),corner(x,y,z,verts[3]),shadow,mirror?.5:(night||world.region===4)&&face===2&&(Y===(world.water??11)||!night)&&!inset?.75:tile===B.vine||tile===B.leaf||tile===B.ivy||tile===B.crown?.25:0)
       }
     }
   }

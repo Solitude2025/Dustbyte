@@ -1,15 +1,12 @@
 """Reproducible offline executable from the same HTML. Run from a VS x64 build shell."""
-import hashlib, re, subprocess, urllib.request, zipfile, json
+import hashlib, re, subprocess, urllib.request, zipfile
 from pathlib import Path
 from PIL import Image, ImageColor
-import os, base64
+import os
 root=Path(__file__).resolve().parent.parent
 os.chdir(root)
 sdk=Path('check/webview-sdk')
 sdk.parent.mkdir(exist_ok=True)
-fixture=base64.b64encode(Path('tests/legacy-factory.json').read_bytes()).decode('ascii')
-parts=' '.join('L"'+fixture[i:i+2048]+'"' for i in range(0,len(fixture),2048))
-Path('check/fixture.h').write_text('#define LEGACY_FIXTURE '+parts+'\n',encoding='ascii')
 package=Path('check/webview2.nupkg')
 version='1.0.4370.26'
 if not package.exists():

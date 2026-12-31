@@ -5,7 +5,8 @@ import {rand,TAU} from './core.js'
 
 // The port sits beyond the destructible basin. Its own reflection layer keeps
 // the wet street capture independent of the number of actors and debris.
-export function nightPort(scene){
+export function nightPort(scene,world){
+  const {W,D,modern}=world
   const root=new T.Group(),R=rand(49111),city=new Batch(),works=new Batch()
   scene.add(root)
   const mat=new T.ShaderMaterial({
@@ -82,7 +83,7 @@ export function nightPort(scene){
     }
   }
   const wheel=build(rotor),station=build(hub)
-  wheel.position.set(64.5,45,-7);station.position.copy(wheel.position)
+  wheel.position.set(modern?128.5:64.5,modern?62:45,-7);station.position.copy(wheel.position)
   const glow=new T.Mesh(new T.PlaneGeometry(89,89),new T.ShaderMaterial({
     transparent:true,depthWrite:false,blending:T.AdditiveBlending,
     vertexShader:`varying vec2 p;void main(){p=uv-.5;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
@@ -94,7 +95,7 @@ export function nightPort(scene){
   }))
   glow.position.copy(station.position);glow.position.z+=1;glow.layers.enable(3);root.add(glow)
   for(const s of [-1,1]){
-    const x=64.5+s*31
+    const x=(modern?128.5:64.5)+s*31
     works.box(x,23,-9,6,46,6,dark)
     for(let i=0;i<10;i++)works.box(x,6+i*4,-5.9,3,.68,.41,i%3?red:amber,0)
   }
@@ -112,11 +113,12 @@ export function nightPort(scene){
   }
   const cars=build(train)
   cars.scale.set(1.16,1.38,1)
-  works.box(-14,58,16,124,2,5,dark)
+  if(!modern){works.box(-14,58,16,124,2,5,dark)
   works.box(-14,57.6,18.54,124,.27,.1,steel)
   for(const x of [-62,-35,-8])works.box(x,29,16,3.2,58,3.2,dark)
   works.box(46,60,16,6,10,8,steel)
   works.box(46,60,20.1,4,.45,.3,red,0)
+  }
   build(works)
   const drone=new Batch()
   drone.box(0,0,0,8,2.2,4,dark)
@@ -135,11 +137,12 @@ export function nightPort(scene){
   }))
   cone.layers.set(2);root.add(cone)
   return (t,amount)=>{
-    root.visible=amount>0
+    root.visible=modern||amount>0
     if(!root.visible)return
     wheel.rotation.z=t*.089
-    cars.position.set(-87+59*Math.cos(t*.21),61.72,16)
-    patrol.position.set(95+Math.sin(t*.29)*6,54+Math.cos(t*.68)*2,30)
+    if(modern)cars.position.set(-96+t*15%399,43.8,103)
+    else cars.position.set(-87+59*Math.cos(t*.21),61.72,16)
+    patrol.position.set((modern?148:95)+Math.sin(t*.29)*6,54+Math.cos(t*.68)*2,30)
     patrol.rotation.y=-.54
     cone.rotation.z=-.75+.12*Math.cos(t*.79)
     cone.position.set(0,-14.5,0).applyQuaternion(cone.quaternion).add(patrol.position)

@@ -9,8 +9,7 @@ function requireValid(ok){if(!ok)throw Error('存档格式不正确或与当前�
 const num=(n,min=-1e9,max=1e9)=>Number.isFinite(n)&&n>=min&&n<=max
 const int=(n,min=0,max=1e9)=>Number.isInteger(n)&&num(n,min,max)
 const list=(v,max)=>Array.isArray(v)&&v.length<=max
-const vec=(p,pad=0)=>p&&num(p.x,-pad,W+pad)&&num(p.y,-pad,H+pad+12)&&num(p.z,-pad,D+pad)
-const motion=p=>vec(p,1)&&[p.vx,p.vy,p.vz].every(v=>num(v,-250,250))
+
 function conforms(a,b){
   if(!a||typeof a!=='object')return false
   for(const [k,v] of Object.entries(b)){
@@ -34,11 +33,12 @@ export function checkBlueprint(b){
   }
   return {w:b.w,h:b.h,d:b.d,cells:b.cells}
 }
-function checkEditor(editor){
+function checkEditor(editor,w){
+  const {LAYER,H}=w
   const {angle,blueprint:b,stamping,history,redo}=editor
   requireValid(int(angle,0,3)&&typeof stamping==='boolean'&&(!stamping||b))
   if(editor.chain!==undefined)requireValid(typeof editor.chain==='boolean')
-  if(editor.mission!==undefined)requireValid(validMission(editor.mission))
+  if(editor.mission!==undefined)requireValid(validMission(editor.mission,w))
   if(b!==null)checkBlueprint(b)
   for(const stack of [history,redo]){
     requireValid(list(stack,80))
@@ -54,12 +54,15 @@ function checkEditor(editor){
   }
 }
 export function checkSnapshot(data,game){
+  const {W,D,H,LAYER}=game.w
+  const vec=(p,pad=0)=>p&&num(p.x,-pad,W+pad)&&num(p.y,-pad,H+pad+12)&&num(p.z,-pad,D+pad)
+  const motion=p=>vec(p,1)&&[p.vx,p.vy,p.vz].every(v=>num(v,-250,250))
   const {world,p,units,orbs,loot,targets,wave,stats}=data
   requireValid(data.trial===undefined&&!game.trial)
   if(data.rng!==undefined)requireValid(int(data.rng,0,4294967295))
   if(data.collapseAt!==undefined)requireValid(num(data.collapseAt,0,data.time+.1))
   if(data.pendingCuts!==undefined)requireValid(list(data.pendingCuts,LAYER*H)&&data.pendingCuts.every(i=>int(i,LAYER,LAYER*H-1)))
-  if(data.editor!==undefined){requireValid(game.sandbox);checkEditor(data.editor)}
+  if(data.editor!==undefined){requireValid(game.sandbox);checkEditor(data.editor,game.w)}
   requireValid(int(data.seed,0,4294967295)&&num(data.time,0)&&int(data.serial)&&int(data.summon)&&int(data.respawns,0,5))
   requireValid(typeof data.activeStart==='boolean'&&typeof data.extraction==='boolean')
   requireValid(!data.waypoint||vec(data.waypoint,3))
@@ -67,6 +70,7 @@ export function checkSnapshot(data,game){
   requireValid(conforms(p,game.p)&&motion(p)&&int(p.slot,0,7)&&int(p.prev,0,7)&&int(p.brush,0,BRUSHES.length-1)&&int(p.material,0,game.available.length-1))
   requireValid(num(p.x,.3,W-.3)&&num(p.z,.3,D-.3)&&num(p.y,.95,H+8))
   requireValid([HEIGHT,LOW].includes(p.h)&&num(p.eye,.6,2)&&num(p.pitch,-1.58,1.58))
+  requireValid(num(p.boost,0,12))
   requireValid(num(p.hp,.001,100)&&num(p.shield,0,armor(p.mods[1])+1e-6)&&int(p.blocks,0,999)&&int(p.shards)&&num(p.reload,0,3))
   requireValid(int(p.heal,0,5)&&int(p.balls,0,9)&&num(p.stamina,0,100)&&num(p.zoom,0,1)&&(!p.fly||game.sandbox))
   for(const carry of [p.dashCarry,p.reloadCarry])if(carry!==undefined)requireValid(num(carry,0,STEP))
@@ -99,7 +103,7 @@ export function checkSnapshot(data,game){
     }
     if(e.blocked!==undefined)requireValid(num(e.blocked,0))
   }
-  for(const l of loot)requireValid(['supply','shield','heal','charge','crystal','upgrade'].includes(l.kind)&&vec(l,3)&&num(l.vy,-50,50)&&num(l.age)&&int(l.qty,0,500))
+  for(const l of loot)requireValid(['supply','shield','heart','shoes','heal','charge','crystal','upgrade'].includes(l.kind)&&vec(l,3)&&num(l.vy,-50,50)&&num(l.age)&&int(l.qty,0,500))
   for(const q of orbs){
     if(q.tint!==undefined)requireValid(int(q.tint,0,0xffffff))
     requireValid(['enemy','ball','nova'].includes(q.kind)&&vec(q,40)&&(!q.source||vec(q.source,8)))

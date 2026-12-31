@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {aura} from './instant.js'
 import {IceReflection} from './reflection.js'
 import {Bloom} from './bloom.js'
 import {options} from './lighting-options.js'
@@ -183,6 +184,11 @@ export class Lighting {
       if(count>=limit)break
       add(orb,orb.tint||(orb.kind==='enemy'?0xff4025:0xffae46),3,.85)
     }
+    if(count<limit)for(const a of g.loot){
+      if(!aura[a.kind]||Math.abs(a.x-p.x)+Math.abs(a.y-p.y)+Math.abs(a.z-p.z)>17)continue
+      add(a,aura[a.kind],2.9,.68)
+      if(count===limit)break
+    }
     u.localCount.value=count
   }
   begin(){
@@ -207,7 +213,7 @@ export class Lighting {
     u.lightParams.value.set(cfg.sun/100,cfg.ambient/100,cfg.ao/100,cfg.soft/100)
     u.shafts.value=cfg.rays/100
     u.glassPower.value=cfg.glass/100
-    u.density.value=pal.sky.f*cfg.fog/100
+    u.density.value=(g.w.modern?.0031:pal.sky.f)*cfg.fog/100
     this.angle+=dt*cfg.drift*.00018
     const shift=cfg.drift?Math.sin(this.angle)*.65:0
     u.sunShift.value=shift

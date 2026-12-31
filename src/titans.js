@@ -36,7 +36,7 @@ export function titanLift(e,time){
 }
 const stage=(e,state,duration)=>{e.state=state;e.timer=e.duration=duration}
 export function landing(g,facing=g.p.yaw){
-  const p=g.p,w=g.w
+  const p=g.p,w=g.w,{W,H,D}=w
   let best,score=Infinity
   for(let j=0;j<64;j++){
     const angle=facing+(j%2?-1:1)*Math.ceil(j/2)*.263,r=12+j%5*1.6
@@ -45,6 +45,7 @@ export function landing(g,facing=g.p.yaw){
     let pos=g.freeSpot(point(x,p.y,z),RADIUS,HEIGHT,1)
     if(!pos){
       let y=w.top(x,z)
+      if(y<=(w.voidY||0))continue
       while(y<H&&w.collides(x,y,z,RADIUS,HEIGHT))y++
       pos=point(x,y,z)
     }
@@ -53,7 +54,7 @@ export function landing(g,facing=g.p.yaw){
     if(cost<score){best=pos;score=cost}
     if(score<1)break
   }
-  return best||point(64.5,H,64.5)
+  return best||(w.voidY?g.freeSpot(w.start,RADIUS,HEIGHT,16):null)||point(64.5,H,64.5)
 }
 export function deploy(g,id){
   const k=TITANS[id],pos=landing(g)
@@ -68,6 +69,7 @@ export function deploy(g,id){
   return e
 }
 function aim(g,e){
+  const {W,D}=g.w
   const p=g.p
   e.skill=e.cycle++%2
   e.angle=Math.atan2(p.x-e.x,p.z-e.z)
@@ -175,6 +177,12 @@ export function stepTitan(g,e,dt){
     e.vy=diving?clamp((y-e.y)/Math.max(dt,e.timer+dt),-28,8):clamp((y-e.y)*7,-12,10)
   }else e.vy=Math.max(-22,e.vy-dt*24)
   moveBody(w,e,dt,RADIUS,HEIGHT,true,e.titan===1)
+  if(w.voidY&&e.y<w.voidY){
+    Object.assign(e,spawnBody(landing(g)),{targets:[],blocked:0})
+    stage(e,'entry',.95)
+    g.puff(center(e),k.tint,36,6,.24)
+    return
+  }
   e.walk+=Math.hypot(e.vx,e.vz)*dt*2.2
   const src=center(e),target=plus(p,point(0,1,0)),dir=toward(src,target)
   const obstructed=d>31||!!w.trace(src,dir,dist(src,target))

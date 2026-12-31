@@ -1,16 +1,16 @@
-# 尘境突袭 · Dustbyte V2.0
+# 尘境突袭 · Dustbyte V2.1
 
 单人像素风 FPS。破坏掩体、搭建基地，在六张地图中挑战机械守卫。
 
-**[下载 Windows 版 Dustbyte.exe](https://github.com/Solitude2025/Dustbyte/releases/download/v2.0/Dustbyte.exe)**　·　[观看 DEMO 原片](https://github.com/Solitude2025/Dustbyte/releases/download/v2.0/v2.0DEMO.mp4)　·　[历史版本](https://github.com/Solitude2025/Dustbyte/releases)
+**[下载 Windows 版 Dustbyte.exe](https://github.com/Solitude2025/Dustbyte/releases/download/v2.1/Dustbyte.exe)**　·　[观看 V2.0 DEMO 原片](https://github.com/Solitude2025/Dustbyte/releases/download/v2.0/v2.0DEMO.mp4)　·　[历史版本](https://github.com/Solitude2025/Dustbyte/releases)
 
 Windows 10 / 11 x64 下双击 EXE 即可离线游玩。需要 WebView2 运行时和 WebGL 2。按 F11 切换全屏，按 F1 查看键位。
 
-也可下载[单文件网页版](https://github.com/Solitude2025/Dustbyte/releases/download/v2.0/index.html)，用 Edge 或 Chrome 打开。两个版本分别存档，可通过「存档管理」导出、导入 JSON。新版能读取旧存档，回退前请保留旧版进度备份。
+也可下载[单文件网页版](https://github.com/Solitude2025/Dustbyte/releases/download/v2.1/index.html)，用 Edge 或 Chrome 打开。两个版本分别存档，可通过「存档管理」导出、导入 JSON。新版能读取旧存档，回退前请保留旧版进度备份。
 
-## V2.0 更新
+## V2.1 更新
 
-引入了光影效果，增强了动效，优化了动作和手感，优化了场景，增强了游戏沉浸感。
+扩展了地图和场景，增加了可玩性。
 
 ## 从源码构建
 

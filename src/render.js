@@ -1,4 +1,7 @@
 import * as T from 'three'
+import {aura} from './instant.js'
+import {life} from './life.js'
+import {skyline,distantChunk} from './horizon.js'
 import {Lighting,caster} from './lighting.js'
 import {nightPort} from './night-port.js'
 import {weatherSystem} from './weather.js'
@@ -42,7 +45,7 @@ export class Renderer {
     this.renderer=new T.WebGLRenderer({canvas,antialias:false,stencil:true,alpha:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})
     this.renderer.autoClear=false
     this.renderer.info.autoReset=false
-    this.cam=new T.PerspectiveCamera(settings.fov,16/9,.032,358)
+    this.cam=new T.PerspectiveCamera(settings.fov,16/9,.032,715)
     this.cam.layers.enable(2)
     this.cam.rotation.order='YXZ'
     this.viewmodel=new Viewmodel()
@@ -103,11 +106,11 @@ export class Renderer {
     this.disposeWorld()
     this.region=sim.region;this.world=sim.w;this.sim=sim
     this.scene=new T.Scene()
-    this.pal=makePalette(this.region)
+    this.pal=makePalette(this.region,sim.w)
     this.falling=new FallingPieces(this.scene,sim.w,this.pal)
     this.light=new Lighting(this)
     this.fx=new CombatFX(this)
-    this.port=this.region===2?nightPort(this.scene):null
+    this.port=this.region===2?nightPort(this.scene,sim.w):null
     this.weather=weatherSystem(this)
     this.drift=drift(this.scene,this.region,this.pal.common.weather,this.weather.roof)
     this.scene.add(createSky(this.region,this.pal.common.sunShift,this.pal.common))
@@ -158,10 +161,15 @@ export class Renderer {
     this.blobs.instanceMatrix.setUsage(T.DynamicDrawUsage)
     this.scene.add(this.blobs)
     this.clearEffects()
-    for(let j=0;j<W/CHUNK*D/CHUNK;j++){
+    this.far=new Map()
+    if(sim.w.modern){
+      this.horizon=skyline(this)
+      this.stream(sim.p,true)
+    }else for(let j=0;j<sim.w.LAYER/(CHUNK*CHUNK);j++){
       this.refreshChunk(j);this.refreshDecor(j)
     }
     sim.w.dirty.clear();sim.w.dirtyDecor.clear();sim.w.cutChunks.clear()
+    this.life=sim.w.modern?life(this):null
     this.cycle=0
     for(const t of sim.targets){
       const m=this.models.model('beacon')
@@ -178,8 +186,53 @@ export class Renderer {
     this.scene.add(this.exitBeam)
     this.warmed=false
   }
+  stream(p,initial=false){
+    const w=this.world,n=w.W/16,queue=[],retire=[]
+    const radius=[84,92,108,121,139,139][this.settings.lighting]||110
+    const key=[Math.floor(p.x/4),Math.floor(p.z/4),radius].join(',')
+    if(!initial&&this.streamKey===key)return
+    for(let j=0;j<w.LAYER/256;j++){
+      const d=(j%n*16+8-p.x)**2+(Math.floor(j/n)*16+8-p.z)**2
+      if(d<radius*radius){
+        if(!this.chunks.has(j))queue.push({j,d})
+      }else if(!this.chunks.has(j)||d>(radius+23)**2){
+        if(!this.far.has(j)){
+          if(initial||!this.chunks.has(j))this.refreshFar(j)
+          else retire.push(j)
+        }
+      }
+    }
+    queue.sort((a,b)=>a.d-b.d)
+    const start=performance.now()
+    for(const {j,d} of queue){
+      this.refreshChunk(j);this.refreshDecor(j)
+      w.dirty.delete(j);w.cutChunks.delete(j);w.dirtyDecor.delete(j)
+      const far=this.far.get(j)
+      if(far){this.scene.remove(far);freeGeometry(far);this.far.delete(j)}
+      if(!initial&&d>50*50&&performance.now()-start>3)return
+    }
+    // Move the outer band to LOD over several frames, even after a fast dash.
+    for(const j of retire){
+      this.refreshFar(j)
+      if(performance.now()-start>2.5)return
+    }
+    this.streamKey=key
+  }
+  refreshFar(j){
+    const old=this.far.get(j)
+    if(old){this.scene.remove(old);freeGeometry(old)}
+    const mesh=distantChunk(this.world,j,this.horizon)
+    this.scene.add(mesh);this.far.set(j,mesh)
+    for(const m of [this.chunks,this.decor]){
+      const group=m.get(j)
+      if(!group)continue
+      for(const o of group.children)this.rotors.delete(o)
+      this.scene.remove(group);freeGeometry(group);m.delete(j)
+    }
+    this.pal.bounce.replace(j,[])
+  }
   refreshChunk(j){
-    const w=this.world,x=j%(W>>4),z=Math.floor(j/(W>>4))
+    const w=this.world,x=j%(this.world.W>>4),z=Math.floor(j/(this.world.W>>4))
     if(this.chunks.has(j)){
       const prev=this.chunks.get(j)
       this.scene.remove(prev);freeGeometry(prev)
@@ -205,7 +258,7 @@ export class Renderer {
       for(const m of prev.children)this.rotors.delete(m)
       this.scene.remove(prev);freeGeometry(prev)
     }
-    const next=decorationMesh(this.world,j%(W>>4),Math.floor(j/(W>>4)),this.pal)
+    const next=decorationMesh(this.world,j%(this.world.W>>4),Math.floor(j/(this.world.W>>4)),this.pal)
     caster(next)
     for(const m of next.children)if(m.userData.rpm)this.rotors.add(m)
     this.decor.set(j,next);this.scene.add(next)
@@ -219,7 +272,7 @@ export class Renderer {
     // ray tests and undo operate on the new voxels immediately.
     const start=performance.now(),eye=this.sim.eye
     const cost=i=>{
-      const cols=W/CHUNK
+      const cols=w.W/CHUNK
       const d=(eye.x-(i%cols+.5)*CHUNK)**2+(eye.z-(Math.floor(i/cols)+.5)*CHUNK)**2
       return (w.cutChunks.has(i)?0:40000)+d
     }
@@ -227,17 +280,19 @@ export class Renderer {
     if(order.length>1)order.sort((a,b)=>cost(a)-cost(b))
     let updated=0
     for(const i of order){
-      this.refreshChunk(i)
+      if(this.far.has(i))this.refreshFar(i)
+      else this.refreshChunk(i)
       w.dirty.delete(i);w.cutChunks.delete(i)
-      if(++updated>=2&&performance.now()-start>=5.5)break
+      updated++
+      if(w.modern?performance.now()-start>=2.4:updated>=2&&performance.now()-start>=5.5)break
     }
     // After reconstruction, queue distant props behind the nearby structure.
     const props=[...w.dirtyDecor]
     if(props.length>3)props.sort((a,b)=>cost(a)-cost(b))
     for(const i of props){
-      this.refreshDecor(i)
+      if(!this.far.has(i))this.refreshDecor(i)
       w.dirtyDecor.delete(i)
-      if(props.length>3&&performance.now()-start>=7)break
+      if(performance.now()-start>=(w.modern?3.7:7))break
     }
   }
   // Camera-space handoff only. Keep simulated collisions at the original coordinates.
@@ -285,6 +340,11 @@ export class Renderer {
       case 'tumble':
         if(this.settings.fragments!==0)this.falling.add(e.cells,this.sim.eye)
         break
+      case 'absorb':{
+        this.light.flash(e.at,e.color,3.4,1.12,.32)
+        if(options(this.settings).sparks)this.effects.push({...e,life:.39,ttl:.39})
+        break
+      }
       case 'rebuild':{
         this.clearEffects()
         // Bright voxel outlines sink into the rebuilt surfaces as the scan expands.
@@ -378,7 +438,21 @@ export class Renderer {
     this.effects=this.effects.filter(e=>{
       e.ttl-=dt
       if(e.ttl<=0){if(e.spark)this.sparks--;if(e.mesh)e.mesh.visible=false;return false}
-      if(e.kind==='cube'){
+      if(e.kind==='absorb'){
+        const u=e.ttl/e.life
+        for(let i=0;i<18;i++){
+          const a=TAU*i/18+2*u
+          const h=e.item==='shield'?1.3*(1-u):.89*u
+          const x=e.at.x+Math.cos(a)*h,z=e.at.z+Math.sin(a)*h
+          this.putCube(x,e.at.y+.62*(1-u)+i%3*.074,z,.052,.108,.052,e.color)
+          if(e.item==='shield'&&i%3===0){
+            for(let j=0;j<6;j++){
+              const b=a+j*TAU/6
+              this.putCube(x+.14*Math.cos(b),e.at.y+.31+.14*Math.sin(b),z,.085,.076,.065,e.color)
+            }
+          }
+        }
+      }else if(e.kind==='cube'){
         e.vy-=dt*12;e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt
         if(world.get(Math.floor(e.x),Math.floor(e.y),Math.floor(e.z))){
           e.x-=e.vx*dt;e.y-=e.vy*dt;e.z-=e.vz*dt;e.vy*=-.41;e.vx*=.58;e.vz*=.58
@@ -419,11 +493,11 @@ export class Renderer {
     const used=new Set()
     for(const m of this.rotors)m.rotation.z=clock*m.userData.rpm
     for(const s of this.stacks){
-      if(sim.w.get(Math.floor(s.x),Math.floor(s.y),Math.floor(s.z))!==B.signal)continue
+      if(sim.w.modern?(!sim.w.get(Math.floor(s.x),Math.floor(s.y)-1,Math.floor(s.z))||dist(s,sim.p)>86||!options(this.settings).weather):sim.w.get(Math.floor(s.x),Math.floor(s.y),Math.floor(s.z))!==B.signal)continue
       for(let i=0;i<10;i++){
         const u=((clock*.19+i*.1+s.x*.1)%1),a=(.62+u*1.32)*Math.min(.98,7*(1-u))
         const x=s.x+u*u*(4.1+this.pal.common.weather.value.y)+Math.sin(u*8.3+clock)*.23
-        this.putCube(x,s.y+.48+u*8.9,s.z+Math.sin(u*9+clock*.4)*.38,a,a*.81,a,[0x915d69,0xab7078,0xc67a72,0xe38573][Math.floor(u*4)],u*.8)
+        this.putCube(x,s.y+.48+u*8.9,s.z+Math.sin(u*9+clock*.4)*.38,a,a*.81,a,sim.region===6?0xabbcd3:[0x915d69,0xab7078,0xc67a72,0xe38573][Math.floor(u*4)],u*.8)
       }
     }
     const mark=(e,size)=>{
@@ -470,7 +544,14 @@ export class Renderer {
     for(const a of sim.loot){
       const s=active(a,()=>({root:this.models.model(a.kind)}))
       s.root.position.set(a.x,a.y+.24+Math.sin(clock*2.67+a.id)*.092,a.z)
-      s.root.rotation.y=clock*1.02+a.id*1.86
+      const color=aura[a.kind]
+      s.root.rotation.y=color?Math.atan2(sim.p.x-a.x,sim.p.z-a.z)+.69*Math.sin(clock*1.57+a.id):clock*1.02+a.id*1.86
+      if(color&&dist(sim.p,a)<30&&options(this.settings).sparks){
+        for(let i=0;i<5;i++){
+          const u=clock*2.7+a.id+i*1.257
+          this.putCube(a.x+.61*Math.cos(u),a.y+.47+.3*Math.sin(2*u),a.z+.61*Math.sin(u),.05,.046,.05,color)
+        }
+      }
       mark(a,.65)
     }
     for(const q of sim.orbs){
@@ -595,7 +676,9 @@ export class Renderer {
     cam.rotation.set(p.pitch+p.recoil*.48+Math.sin(time*150)*shake*.16,-p.yaw+Math.cos(time*181)*shake*.14,p.tilt*s.shake*.53+Math.sin(time*115)*shake*.18,'YXZ')
     cam.updateMatrixWorld()
     this.cubeIndex=0
+    if(sim.w.modern)this.stream(sim.p)
     this.instances(sim,time);this.effectsStep(d)
+    this.life?.(sim.time,options(s).weather)
     this.cubes.count=this.cubeIndex
     this.cubes.instanceMatrix.needsUpdate=true;this.cubes.instanceColor.needsUpdate=true
     this.viewmodel.pose(sim,d,time,s)

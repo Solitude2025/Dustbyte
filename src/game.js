@@ -1,6 +1,7 @@
+import {aura,boostDuration,instantRoll} from './instant.js'
 import {rand,clamp,point,plus,dist,flat,normalized,direction,toward,castBox,wrap,damp,
   TAU,PI,HOTBAR,STRIKES,GEAR,TRAITS,BRUSHES,HEIGHT,EYE,LOW,BODY,STEP,ARENAS,BUILD_MAPS,SAVED_EDITS} from './core.js'
-import {W,D,H,B,BLOCKS,MATERIALS,World,index,coords,inside} from './world.js'
+import {B,BLOCKS,MATERIALS,World} from './world.js'
 import {spawnBody,moveBody,movePlayer,overlap,findRoute} from './motion.js'
 import {checkSnapshot,checkBlueprint} from './validation.js'
 import {initialMission,missionIssue,deployMission} from './mission.js'
@@ -8,7 +9,7 @@ import {initialMission,missionIssue,deployMission} from './mission.js'
 import {REBUILD,guardScale,population,fieldLimit,hitScale,power,armor,offer,rankCost,reloadTime} from './progression.js'
 
 import {TITANS,titanLift,deploy,stepTitan,isTitan,reward} from './titans.js'
-export const LOOT_NAMES={crystal:'晶片',upgrade:'能量核心',supply:'弹药补给',charge:'脉冲手雷',heal:'修复包',shield:'护盾'}
+export const LOOT_NAMES={heart:'爱心',shoes:'疾跑鞋',crystal:'晶片',upgrade:'能量核心',supply:'弹药补给',charge:'脉冲手雷',heal:'修复包',shield:'护盾'}
 export const KINDS={
   walker:{name:'巡逻机',hp:88,speed:2.75,range:24,damage:12,rate:2.25,size:1,reach:1.98,r:.378},
   heavy:{name:'重装机',hp:208,speed:1.94,range:28,damage:21,rate:2.87,size:1.29,reach:2.59,r:.451},
@@ -18,10 +19,10 @@ export const EYES=p=>point(p.x,p.y+Math.max(.61,p.eye-p.step-p.land),p.z)
 export const emptyInput=()=>({keys:new Set(),fire:false,aim:false,ax:0,az:0,run:false,latched:false})
 const diffMul=[.66,1,1.35]
 import {upgradeGrid} from './legacy-grid.js'
-const serialVersion=5
+const serialVersion=6
 export function loadGame(raw) {
   let data=typeof raw==='string'?JSON.parse(raw):raw
-  if(!data||![3,4,serialVersion].includes(data.version)||![0,1,2].includes(data.mode)||!(data.mode===2?BUILD_MAPS:ARENAS).includes(data.region)||
+  if(!data||![3,4,5,serialVersion].includes(data.version)||![0,1,2].includes(data.mode)||!(data.mode===2?BUILD_MAPS:ARENAS).includes(data.region)||
     ![0,1,2].includes(data.difficulty)||!Number.isFinite(data.p?.x)||!Array.isArray(data.units)||!data.world)throw Error('无效记录')
   if(!Number.isInteger(data.seed)||data.seed<0||data.seed>4294967295)throw Error('无效记录')
   // Earlier saves used a crouching height just over one block.
@@ -32,7 +33,8 @@ export function loadGame(raw) {
       wave:{...data.wave,legacy:!!data.wave?.rebuild}}
   }
   if(data.version<5)data=upgradeGrid(data)
-  if(![0,1,2].includes(data.layout))throw Error('Invalid map layout')
+  if(data.version<6)data={...data,p:{...data.p,boost:0}}
+  if(![0,1,2,3].includes(data.layout)||data.layout===3&&(data.version!==6||data.region===3))throw Error('Invalid map layout')
   const sim=new Game(data)
   checkSnapshot(data,sim)
   sim.w.restore(data.world)
@@ -50,10 +52,28 @@ export function loadGame(raw) {
   sim.p.aim=false;sim.p.jumpBuffer=0;sim.p.dashRequest=false
   sim.p.buffer=0
   if(sim.w.collides(sim.p.x,sim.p.y,sim.p.z,BODY,sim.p.h))sim.relocate()
+  // Only survival needs the new arena. Old campaigns/builds retain their coordinates.
+  if(data.version<6&&sim.mode===1&&!sim.w.modern){
+    const next=new Game({mode:1,region:sim.region,difficulty:sim.difficulty,seed:sim.seed})
+    const p=next.p
+    for(const key of ['hp','shield','stamina','heal','balls','slot','prev','ammo','stock','blocks','material','shards','mods','distance','lamp','boost'])if(key in sim.p)p[key]=sim.p[key]
+    next.stats=sim.stats;next.time=sim.time;next.wave={...sim.wave}
+    next.activeStart=sim.activeStart;next.rand=sim.rand
+    if(sim.wave.boss){
+      const boss=sim.units[0]
+      deploy(next,boss.titan)
+      Object.assign(next.units[0],{hp:boss.hp,max:boss.max,cycle:boss.cycle,rage:boss.rage})
+    }else if(sim.wave.incoming<=0){
+      next.spawnAround(sim.units.length)
+      next.wave.reserve=(sim.wave.reserve||0)+sim.units.length-next.units.length
+    }
+    next.events=[];p.immune=3
+    return next
+  }
   return sim
 }
 export class Game {
-  constructor({mode=0,difficulty=1,region=0,seed=7421,trial=false,layout=2}={}){
+  constructor({mode=0,difficulty=1,region=0,seed=7421,trial=false,layout}={}){
     this.trial=mode!==2&&trial===true
     if(region===3&&mode!==2&&!this.trial)region=0
     this.w=new World(region,seed,layout)
@@ -64,8 +84,8 @@ export class Game {
     this.inspect=0;this.slash=0;this.combo=0;this.heavy=false;this.pendingCut=false
     this.resetAttackInput()
     this.p={
-      ...spawnBody(this.w.start),yaw:0,pitch:0,h:HEIGHT,eye:EYE,
-      hp:100,shield:50,stamina:100,immune:0,regen:0,heal:2,balls:3,ballCD:0,
+      ...spawnBody(this.w.start),yaw:this.w.yaw||0,pitch:0,h:HEIGHT,eye:EYE,
+      boost:0,hp:100,shield:50,stamina:100,immune:0,regen:0,heal:2,balls:3,ballCD:0,
       tilt:0,walk:0,land:0,foot:0,stride:0,distance:0,grace:.1,jumpBuffer:0,jumps:0,
       dash:0,dashCD:0,dashRequest:false,slide:0,latch:false,tired:false,fly:false,
       slot:0,prev:0,ammo:GEAR.map(a=>a.mag||0),stock:GEAR.map(a=>a.stock||0),
@@ -118,7 +138,8 @@ export class Game {
     // Drop a flying builder to the nearest floor. Require room to stand even
     // when testing an underground build or a map with a modified spawn.
     const floor=point(x,copy.w.surface(x,z,y),z)
-    const start=copy.w.collides(floor.x,floor.y,floor.z,BODY,HEIGHT)?copy.freeSpot(floor):floor
+    const start=floor.y<=(copy.w.voidY||0)||copy.w.collides(floor.x,floor.y,floor.z,BODY,HEIGHT)
+      ?copy.freeSpot(floor)||copy.freeSpot(copy.w.start):floor
     if(!start)return null
     copy.w.start=start
     copy.blueprintWorld=copy.w.serialize()
@@ -174,7 +195,7 @@ export class Game {
     return unit
   }
   freeSpot(origin,r=BODY,h=HEIGHT,radius=10){
-    const w=this.w
+    const w=this.w,{W,D,H}=w
     for(let rad=0;rad<=radius;rad++){
       for(let dz=-rad;dz<=rad;dz++)for(let dx=-rad;dx<=rad;dx++){
         if(Math.max(Math.abs(dx),Math.abs(dz))!==rad)continue
@@ -182,7 +203,7 @@ export class Game {
         if(x<1||z<1||x>=W-1||z>=D-1)continue
         let best=null,dist=Infinity
         for(let y=Math.max(1,Math.floor(origin.y)-4);y<=Math.min(H,origin.y+5);y++){
-          if(!w.get(Math.floor(x),y-1,Math.floor(z))||w.collides(x,y,z,r,h))continue
+          if(y<=(w.voidY||0)||!w.get(Math.floor(x),y-1,Math.floor(z))||w.collides(x,y,z,r,h))continue
           if(this.targets.some(t=>t.hp>0&&Math.abs(x-t.x)<1.3&&Math.abs(z-t.z)<1.3))continue
           if(Math.abs(y-origin.y)<dist){best=point(x,y,z);dist=Math.abs(y-origin.y)}
         }
@@ -192,9 +213,17 @@ export class Game {
     return null
   }
   relocate(){
-    const p=this.p,a=this.freeSpot(this.w.start)||point(this.w.start.x,this.w.top(this.w.start.x,this.w.start.z),this.w.start.z)
+    const {p,w}=this
+    let a=this.freeSpot(w.start)
+    if(!a&&w.voidY){
+      for(const site of [...w.targets,w.exit,...w.spawns]){
+        a=this.freeSpot(site)
+        if(a)break
+      }
+    }
+    a??=point(w.start.x,Math.max(w.top(w.start.x,w.start.z),(w.voidY||0)+1),w.start.z)
     const focus=this.trial&&this.mode===0?(this.targets.find(t=>t.hp>0)||this.exit):null
-    const yaw=focus?Math.atan2(focus.x-a.x,a.z-focus.z):0
+    const yaw=focus?Math.atan2(focus.x-a.x,a.z-focus.z):this.w.yaw||0
     Object.assign(p,spawnBody(a),{h:HEIGHT,eye:EYE,yaw,pitch:0,immune:3,slide:0,dash:0,land:0,recoil:0})
   }
   revive(){
@@ -364,7 +393,7 @@ export class Game {
     }
     if(h||q.ttl<=0){q.ttl=-1;return {end:h?.at||point(q.x,q.y,q.z)}}
     q.x+=q.vx*dt;q.y+=q.vy*dt;q.z+=q.vz*dt
-    if(q.x<0||q.z<0||q.x>W||q.z>D||q.y<0||q.y>H+32)q.ttl=-1
+    if(q.x<0||q.z<0||q.x>this.w.W||q.z>this.w.D||q.y<0||q.y>this.w.H+32)q.ttl=-1
   }
   grenadePath(){
     const {start,dir,speed,fuse}=this.grenadeLaunch()
@@ -474,7 +503,7 @@ export class Game {
     if(!next)return this.toast(redo?'没有可重做的编辑':'没有可撤销的编辑')
     for(const [i,t] of next){
       if(!t)continue
-      const {x,y,z}=coords(i)
+      const {x,y,z}=this.w.coords(i)
       if(!this.canPlace(x,y,z,true))return this.toast('编辑位置有角色，请先移开','gold')
     }
     const reverse=this.w.applyEdit(source.pop())
@@ -485,7 +514,7 @@ export class Game {
   }
   canPlace(i,j,k,ignoreTile=false){
     const p=this.p
-    return inside(i,j,k)&&j>0&&(ignoreTile||this.w.get(i,j,k)===0)&&!overlap(p,BODY,p.h,i,j,k)&&
+    return this.w.inside(i,j,k)&&j>0&&(ignoreTile||this.w.get(i,j,k)===0)&&!overlap(p,BODY,p.h,i,j,k)&&
       !this.units.some(e=>overlap(e,isTitan(e)?.95:KINDS[e.kind].r,isTitan(e)?3.82:KINDS[e.kind].reach,i,j,k))&&
       !this.targets.some(e=>e.hp>0&&overlap(e,1,3.55,i,j,k))
   }
@@ -670,9 +699,9 @@ export class Game {
       this.sfx('glass',at)
       this.puff(at,0xb2f8ff,15,5,.083)
     }else if(t===B.supply){
-      this.drop(['heal','supply','shield','charge'][Math.floor(this.rand()*4)],at)
+      this.drop(instantRoll(this,'supply')||['heal','supply','shield','charge'][Math.floor(this.rand()*4)],at)
       this.drop('crystal',at,2)
-    }else if(t===B.ore&&this.w.original[index(x,y,z)]===B.ore&&!this.sandbox){
+    }else if(t===B.ore&&this.w.initial(this.w.index(x,y,z))===B.ore&&!this.sandbox){
       this.shard(1)
     }
     if(!this.sandbox&&t!==B.charge&&(dig||(!blast&&this.rand()<.39)))this.p.blocks=Math.min(999,this.p.blocks+1)
@@ -717,6 +746,8 @@ export class Game {
       this.event('frag',{name:isTitan(e)?TITANS[e.titan].name:KINDS[e.kind].name,n,critical,streak:p.streak})
       if(!this.sandbox){
         this.shard(n)
+        const bonus=instantRoll(this,isTitan(e)?'titan':e.kind)
+        if(bonus)this.drop(bonus,e)
         if(this.rand()<.53||this.mode===1)this.drop(['supply','supply','heal','charge','shield'][Math.floor(this.rand()*5)],e)
       }
     }
@@ -770,6 +801,7 @@ export class Game {
     return q
   }
   blast(at,r,damage){
+    const {W,D,H}=this.w
     const w=this.w,p=this.p
     const center=point(p.x,p.y+.7,p.z),pd=dist(at,center)
     if(pd<r*1.4){
@@ -857,7 +889,7 @@ export class Game {
         continue
       }
       q.x+=q.vx*dt;q.y+=q.vy*dt;q.z+=q.vz*dt
-      if(q.x<0||q.z<0||q.x>W||q.z>D||q.y<0||q.y>H+32)q.ttl=-1
+      if(q.x<0||q.z<0||q.x>this.w.W||q.z>this.w.D||q.y<0||q.y>this.w.H+32)q.ttl=-1
       if(!enemy&&this.rand()<.52)this.puff(src,0xff844d,1,.7,.105)
     }
     this.orbs=this.orbs.filter(q=>q.ttl>0)
@@ -875,7 +907,7 @@ export class Game {
       const width=this.queue.length>2048?5:3,occupied=new Set()
       this.queue=this.queue.filter(q=>{
         if(q.r!==3.6)return true
-        const a=q.at,id=index(Math.floor(a.x/width),Math.floor(a.y/width),Math.floor(a.z/width))
+        const a=q.at,id=this.w.index(Math.floor(a.x/width),Math.floor(a.y/width),Math.floor(a.z/width))
         if(occupied.has(id))return false
         occupied.add(id)
         return true
@@ -897,10 +929,13 @@ export class Game {
       }
       if(flat(l,p)>1.44||Math.abs(l.y+.4-p.y-.7)>1.8||l.age<.18)continue
       let take=true
+      if(aura[l.kind]&&this.w.trace(this.eye,toward(this.eye,plus(l,point(0,1,0),.43)),Math.max(0,dist(this.eye,plus(l,point(0,1,0),.43))-.08)))continue
       switch(l.kind){
+        case 'heart':if(p.hp<100)p.hp=Math.min(100,p.hp+30);else take=false;break
+        case 'shoes':p.boost=boostDuration;break
         case 'heal':if(p.heal<5)p.heal++;else if(p.hp<100)p.hp=Math.min(100,p.hp+42);else take=false;break
         case 'charge':if(p.balls<9)p.balls++;else take=false;break
-        case 'shield':if(p.shield<this.shieldMax)p.shield=Math.min(this.shieldMax,p.shield+Math.max(38,this.shieldMax*.23));else take=false;break
+        case 'shield':if(p.shield<this.shieldMax)p.shield=Math.min(this.shieldMax,p.shield+Math.max(40,this.shieldMax*.25));else take=false;break
         case 'supply':{
           take=false
           GEAR.forEach((g,j)=>{
@@ -912,7 +947,14 @@ export class Game {
         case 'crystal':this.shard(l.qty);break
       }
       if(take){
-        l.used=true;this.sfx('pickup');this.toast((LOOT_NAMES[l.kind]||'物资')+' +'+(l.kind==='upgrade'?5:l.qty),'cyan')
+        l.used=true
+        if(aura[l.kind]){
+          const at=point(l.x,l.y+.64,l.z)
+          this.event('absorb',{item:l.kind,at,color:aura[l.kind]})
+          this.sfx(l.kind)
+          continue
+        }
+        this.sfx('pickup');this.toast((LOOT_NAMES[l.kind]||'物资')+' +'+(l.kind==='upgrade'?5:l.qty),'cyan')
         this.puff(point(l.x,l.y+.42,l.z),0x58ffde,8,2,.085)
       }
     }
@@ -944,10 +986,10 @@ export class Game {
       e.goal=point(e.home.x+Math.cos(a)*2.2,e.home.y,e.home.z+Math.sin(a)*2.2)
     }
     let dest=e.goal
-    if(!drone&&chase&&!combat&&d<65){
+    if(!drone&&chase&&!combat&&d<(w.modern?88:65)){
       if(e.plan<=0){
         e.plan=.68+this.rand()*.67
-        e.route=findRoute(w,e,dest,k.reach,280)
+        e.route=findRoute(w,e,dest,k.reach,w.modern?620:280)
       }
       while(e.route.length&&flat(e,e.route[0])<.38)e.route.shift()
       if(e.route.length)dest=e.route[0]
@@ -955,7 +997,7 @@ export class Game {
     const a=combat?Math.atan2(p.x-e.x,p.z-e.z):Math.atan2(dest.x-e.x,dest.z-e.z)
     e.yaw+=wrap(a-e.yaw)*Math.min(1,dt*(combat?7:3.9))
     const side=e.toggle*Math.sin(this.time*.86+e.phase)
-    let forward=combat?(range>(drone?13:10)?1:range<4.1?-.72:.04):(flat(e,dest)>.62?1:0)
+    let forward=combat?(range>(drone?13:10)?1:range<4.1?-.72:.04):(flat(e,dest)>(e.route.length?.27:.62)?1:0)
     let lateral=combat?side*(drone?.92:.63):0
     const speed=k.speed*(chase?1:.38)*(e.warm>0?.44:1)*(e.stun>0?.14:1)
     let vx=(Math.sin(a)*forward+Math.cos(a)*lateral)*speed
@@ -976,7 +1018,7 @@ export class Game {
     e.vx=damp(e.vx,vx,8,dt);e.vz=damp(e.vz,vz,8,dt)
     if(drone){
       const floor=w.surface(e.x,e.z,e.y)
-      const high=clamp(Math.max(floor+2.85,chase?p.y+2.92:e.home.y)+Math.sin(this.time*1.9+e.phase)*.53,2,H+3)
+      const high=clamp(Math.max(floor+2.85,chase?p.y+2.92:e.home.y)+Math.sin(this.time*1.9+e.phase)*.53,2,w.H+3)
       const ahead=w.collides(e.x+.4*Math.sin(a),e.y,e.z+.4*Math.cos(a),k.r,k.reach)
       e.vy=damp(e.vy,ahead?4.5:clamp((high-e.y)*3,-4,4),6,dt)
     }else{
@@ -984,6 +1026,7 @@ export class Game {
       if(e.onGround&&dest.y>e.y+1.2&&flat(e,dest)<3.4)e.vy=8.2
     }
     moveBody(w,e,dt,k.r,k.reach,!drone,drone)
+    if(w.voidY&&e.y<w.voidY){e.hp=0;return}
     e.walk+=Math.hypot(e.vx,e.vz)*dt*3.9
     if(this.mode===1&&!combat){
       // If the route ends at a sealed room, show the impact before the next hit.
@@ -1030,11 +1073,11 @@ export class Game {
     for(let j=0;j<n;j++){
       const a=this.rand()*TAU
       let point1,backup
-      const eligible=pos=>pos&&flat(pos,p)>=9&&!this.units.some(e=>flat(pos,e)<1.3)
+      const eligible=pos=>pos&&pos.y>(this.w.voidY||0)&&flat(pos,p)>=9&&!this.units.some(e=>flat(pos,e)<1.3)
       for(let attempt=0;attempt<25;attempt++){
         const ang=a+attempt*2.4,r=12+this.rand()*10
         const x=p.x+r*Math.cos(ang),z=p.z+r*Math.sin(ang)
-        if(x<3||x>W-4||z<3||z>D-4)continue
+        if(x<3||x>this.w.W-4||z<3||z>this.w.D-4)continue
         const pos=this.freeSpot(point(x,p.y,z),.39,2,attempt<4?10:3)
         if(!eligible(pos)||Math.abs(pos.y-p.y)>3){
           const X=Math.floor(x)+.5,Z=Math.floor(z)+.5,alt=point(X,this.w.top(X,Z),Z)
@@ -1078,7 +1121,7 @@ export class Game {
     let cursor=0
     for(const i of w.changed){
       if(cursor++%stride)continue
-      const pos=coords(i)
+      const pos=this.w.coords(i)
       if(Math.abs(pos.x-p.x)<38&&Math.abs(pos.z-p.z)<38)restored.push(pos)
     }
     w.reconstruct(this.blueprintWorld)
@@ -1206,6 +1249,7 @@ export class Game {
     if(this.status!=='playing')return
     this.time+=dt
     const p=this.p
+    p.boost=p.boost<=dt+1e-9?0:p.boost-dt
     for(const key of ['cool','swap','flash','hit','hurt','hand','ballCD','regen'])p[key]=Math.max(0,p[key]-dt)
     this.inspect=Math.max(0,this.inspect-dt)
     this.slash=Math.max(0,this.slash-dt)
@@ -1224,6 +1268,9 @@ export class Game {
       }
     }
     movePlayer(this,dt,input)
+    if(this.w.voidY&&!p.fly&&p.y<this.w.voidY){
+      this.relocate();this.sfx('dash');p.shield=Math.max(0,p.shield-25)
+    }
     if(this.pendingCut){
       const move=STRIKES[+this.heavy]
       if(this.slash<=move.duration-move.impact+1e-9){

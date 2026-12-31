@@ -165,6 +165,9 @@ export class Sound {
       case 'reload':n(3213,.13,.36);o(460,123,.15,.23,'square');n(3520,.14,.33,.19);o(281,313,.09,.21,'square',.39);break
       case 'ready':o(550,740,.075,.14,'square');n(3210,.07,.22);break
       case 'empty':o(114,59,.09,.11,'square');break
+      case 'heart':o(330,660,.13,.23);o(500,880,.15,.18,'sine',.1);break
+      case 'shield':o(440,1350,.25,.15,'sine');n(3320,.13,.08);break
+      case 'shoes':n(2800,.34,.14);o(220,1110,.21,.15);break
       case 'pickup':chime([830,987,1245],.18,.18);break
       case 'heal':chime([330,495,660,880]);break
       case 'throw':case 'swing':n(2170,.22,.33);o(372,82,.13,.18);break

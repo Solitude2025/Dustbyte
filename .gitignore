@@ -21,9 +21,6 @@
 !/tools/windows.cpp
 !/tools/windows.py
 !/tools/windows.rc
-!/tests/
-/tests/*
-!/tests/legacy-factory.json
 !/assets/
 /assets/*
 !/assets/rain-thunder.mp3

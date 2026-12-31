@@ -13,6 +13,7 @@ export class FallingPieces{
     this.active=[]
   }
   add(cells,eye){
+    const {index,inside}=this.world
     const groups=new Map()
     for(const cell of cells){
       const {x,y,z}=cell

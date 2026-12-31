@@ -61,6 +61,7 @@ export class Menus{
     this.root.addEventListener('click',e=>{
       if(e.target.id==='chart'||e.target.id==='layoutMap'){
         const a=e.target.getBoundingClientRect(),sim=app.sim
+        const {W,D}=sim.w
         const x=clamp((e.clientX-a.left)*W/a.width,0,W-.001),z=clamp((e.clientY-a.top)*D/a.height,0,D-.001)
         if(e.target.id==='layoutMap')return this.positionSite(x,z)
         sim.waypoint=point(x,sim.w.top(x,z)+1,z)

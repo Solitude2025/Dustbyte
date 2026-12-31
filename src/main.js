@@ -84,7 +84,7 @@ class Application{
     this.audio.environment(this.sim,this.view)
     for(const e of this.sim.events){
       if(e.kind==='sound')this.audio.effect(e.name,e.at,this.sim.p)
-      else if(['puff','slashFX','muzzle','beam','shake','blast','tumble','clearFall','fracture','wreck','rupture','spray','rebuild'].includes(e.kind))this.view.effect(e)
+      else if(['puff','slashFX','muzzle','beam','shake','blast','tumble','clearFall','fracture','wreck','rupture','spray','rebuild','absorb'].includes(e.kind))this.view.effect(e)
       else this.hud.add(e)
     }
     this.sim.events.length=0

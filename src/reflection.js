@@ -30,8 +30,9 @@ export class IceReflection {
     const {renderer:r,cam,scene,pal,canvas}=view,u=pal.common
     u.reflected.value=null
     u.reflection.value=0
-    const wet=(view.region===2||view.region===4)&&u.weather.value.w>0&&cam.position.y>11
-    const height=!power?-1:wet?11:this.plane(view)
+    const level=view.world.sea&&view.world.top(cam.position.x,cam.position.z)<view.world.sea.height?view.world.sea.height:view.world.water??11
+    const wet=(view.region===2||view.region===4)&&u.weather.value.w>0&&cam.position.y>level
+    const height=!power?-1:wet?level:this.plane(view)
     if(height<0){
       if(!power)this.dispose()
       return

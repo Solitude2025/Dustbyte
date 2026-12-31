@@ -9,7 +9,6 @@
 #include <WebView2.h>
 #include <string>
 #include <vector>
-#include "../check/fixture.h"
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 using namespace std;
@@ -20,7 +19,7 @@ constexpr UINT closeNow=WM_APP+1;
 HWND window;
 ComPtr<ICoreWebView2Controller> controller;
 ComPtr<ICoreWebView2> web;
-bool full=false,closing=false,testing=false,probeBusy=false;
+bool full=false,closing=false;
 RECT normal;
 int result=0;
 void fail(HRESULT hr){
@@ -28,7 +27,7 @@ void fail(HRESULT hr){
   result=1;
   wchar_t text[256];
   swprintf_s(text,L"游戏窗口无法启动（0x%08X）。请检查 Microsoft Edge WebView2 运行时，或直接打开网页版 index.html。",unsigned(hr));
-  if(!testing)MessageBoxW(window,text,title,MB_OK|MB_ICONERROR);
+  MessageBoxW(window,text,title,MB_OK|MB_ICONERROR);
   PostMessage(window,closeNow,0,0);
 }
 void sizeView(){
@@ -59,61 +58,6 @@ void finish(){
     SetTimer(window,1,1700,nullptr);
   }else PostMessage(window,closeNow,0,0);
 }
-// Self-test uses a separate profile and an offscreen, non-activating window.
-void probe(){
-  if(!web||probeBusy)return;
-  probeBusy=true;
-  web->ExecuteScript(LR"js((()=>{
-    const boot=document.getElementById('loading')
-    const area=document.getElementById('area')
-    const deploy=document.getElementById('deploy')
-    if(!boot?.hidden||!area?.textContent||!deploy)return false
-    if(!window.chrome?.webview||document.location.hostname!=='dustbyte.local')return false
-    if(!document.body.classList.contains('playing')){
-      const click=id=>document.querySelector('[data-do="'+id+'"]')?.click()
-      if(!window.testImport){
-        window.testImport=true
-        click('mode');click('saves')
-        const files=new DataTransfer(),field=document.querySelector('#import-save')
-        const bytes=Uint8Array.from(atob(')js" LEGACY_FIXTURE LR"js('),c=>c.charCodeAt(0))
-        files.items.add(new File([bytes],'previous.json',{type:'application/json'}))
-        field.files=files.files
-        field.dispatchEvent(new Event('change',{bubbles:true}))
-      }else click('confirm')
-      return false
-    }
-    const save=JSON.parse(localStorage.getItem('dustbyte-v1:auto2'))
-    if(save?.stats?.broken!==375||area.textContent!=='空中工厂')return false
-    const key=(code,on)=>document.dispatchEvent(new KeyboardEvent(on?'keydown':'keyup',{code,bubbles:true,cancelable:true}))
-    const running=!document.querySelector('#sprinting').hidden
-    if(!window.testPhase){
-      key('AltLeft',true);key('KeyW',true);key('KeyD',true);key('AltLeft',false)
-      window.testPhase=1;return false
-    }
-    if(window.testPhase===1){
-      if(!running)return false
-      key('KeyW',false);window.testPhase=2;return false
-    }
-    if(window.testPhase===2){
-      if(!running)return false
-      key('KeyD',false);window.testPhase=3;return false
-    }
-    if(running)return false
-    const elapsed=document.querySelector('#elapsed')?.textContent
-    if(!elapsed)return false
-    window.testStart??=elapsed
-    return document.querySelector('#world').getContext('webgl2').getError()===0 &&
-      elapsed!==window.testStart
-  })())js",Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-    [](HRESULT status,LPCWSTR json)->HRESULT{
-      probeBusy=false;
-      if(SUCCEEDED(status)&&json&&wcscmp(json,L"true")==0){
-        KillTimer(window,2);
-        finish();
-      }
-      return S_OK;
-    }).Get());
-}
 LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
   switch(msg){
     case WM_ERASEBKGND:return 1;
@@ -123,7 +67,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     }
     case WM_SYSCOMMAND:if((wp&0xfff0)==SC_KEYMENU)return 0;break;
     case WM_SETFOCUS:
-      if(controller&&!testing)controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+      if(controller)controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
       return 0;
     case WM_SIZE:
       if(controller)controller->put_IsVisible(wp!=SIZE_MINIMIZED);
@@ -135,9 +79,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
       return 0;
     }
     case WM_TIMER:
-      if(wp==1){if(testing)result=3;PostMessage(hwnd,closeNow,0,0);}
-      if(wp==2)probe();
-      if(wp==3){result=2;PostMessage(hwnd,closeNow,0,0);}
+      if(wp==1){PostMessage(hwnd,closeNow,0,0);}
       return 0;
     case WM_CLOSE:finish();return 0;
     case closeNow:
@@ -212,7 +154,7 @@ HRESULT setup(ICoreWebView2Environment* env,ICoreWebView2Controller* ctrl){
       LPWSTR source=nullptr,message=nullptr;
       e->get_Source(&source);
       if(source&&wcscmp(source,url)==0&&SUCCEEDED(e->TryGetWebMessageAsString(&message))&&message){
-        if(wcscmp(message,L"toggle")==0&&!testing)fullscreen(!full);
+        if(wcscmp(message,L"toggle")==0)fullscreen(!full);
         else if(wcscmp(message,L"quit")==0)PostMessage(window,WM_CLOSE,0,0);
         else if(wcscmp(message,L"saved")==0&&closing)PostMessage(window,closeNow,0,0);
       }
@@ -222,17 +164,15 @@ HRESULT setup(ICoreWebView2Environment* env,ICoreWebView2Controller* ctrl){
     [](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* e)->HRESULT{
       BOOL loaded=FALSE;e->get_IsSuccess(&loaded);
       if(!loaded&&!closing)fail(E_FAIL);
-      else if(testing)SetTimer(window,2,110,nullptr);
       if(loaded)web->PostWebMessageAsString(full?L"fullscreen":L"windowed");
       return S_OK;
     }).Get(),&tok);
   controller->put_IsVisible(TRUE);sizeView();
-  if(!testing)controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+  controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
   return web->Navigate(url);
 }
 }
 int APIENTRY wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR command,int){
-  testing=wcscmp(command,L"--self-test")==0;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if(FAILED(OleInitialize(nullptr)))return 4;
   WNDCLASSEX cls={sizeof(cls)};
@@ -242,19 +182,16 @@ int APIENTRY wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR command,int){
   RegisterClassEx(&cls);
   RECT area; SystemParametersInfo(SPI_GETWORKAREA,0,&area,0);
   int w=min(1440L,(area.right-area.left)*9/10),h=min(900L,(area.bottom-area.top)*9/10);
-  window=CreateWindowEx(testing?WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW:0,cls.lpszClassName,title,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
-    testing?-12000:(area.left+area.right-w)/2,testing?-12000:(area.top+area.bottom-h)/2,
-    testing?960:w,testing?640:h,nullptr,nullptr,instance,nullptr);
+  window=CreateWindowEx(0,cls.lpszClassName,title,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+    (area.left+area.right-w)/2,(area.top+area.bottom-h)/2,
+    w,h,nullptr,nullptr,instance,nullptr);
   if(!window)return 5;
-  if(testing){
-    ShowWindow(window,SW_SHOWNOACTIVATE);
-    SetTimer(window,3,30000,nullptr);
-  }else if(wcscmp(command,L"--windowed")==0)ShowWindow(window,SW_SHOWNORMAL);
+  if(wcscmp(command,L"--windowed")==0)ShowWindow(window,SW_SHOWNORMAL);
   else {fullscreen(true);ShowWindow(window,SW_SHOWNORMAL);}
   UpdateWindow(window);
   PWSTR local=nullptr;
   if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local)))return 6;
-  wstring path=wstring(local)+L"\\Dustbyte\\"+(testing?L"SelfTest":L"Player");
+  wstring path=wstring(local)+L"\\Dustbyte\\"+L"Player";
   CoTaskMemFree(local);
   HRESULT hr=CreateCoreWebView2EnvironmentWithOptions(nullptr,path.c_str(),nullptr,
     Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(

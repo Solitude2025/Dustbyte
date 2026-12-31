@@ -16,19 +16,28 @@ export class Radar{
   }
   update(world){
     if(world===this.tile&&world.rev===this.rev)return
+    const {W,D}=world
+    if(this.image.canvas.width!==W)this.image=surface(W,D)
+    const change=this.tile===world&&this.changes===world.radarChanges?this.changes:null
     this.tile=world;this.rev=world.rev
-    const ctx=this.image,im=ctx.createImageData(W,D)
-    for(let z=0;z<D;z++)for(let x=0;x<W;x++){
+    world.radarChanges=this.changes={x0:W,z0:D,x1:-1,z1:-1}
+    if(change&&change.x1<0)return
+    const left=change?Math.max(0,change.x0):0,top=change?Math.max(0,change.z0):0
+    const right=change?Math.min(W,change.x1+1):W,bottom=change?Math.min(D,change.z1+1):D
+    const ctx=this.image
+    if(!change)this.pixels=ctx.createImageData(W,D)
+    const im=this.pixels
+    for(let z=top;z<bottom;z++)for(let x=left;x<right;x++){
       const y=world.top(x,z),t=world.get(x,y-1,z)
       let c=colours[t]||BLOCKS[t]?.[1]||0x382731
       if(y<FLOOR-1)c=blend(0x4e4851,c,.34)
-      const dark=world.top(x-1,z)>y||world.top(x,z-1)>y
-      const lit=world.top(x+1,z)<y||world.top(x,z+1)<y
+      const dark=x>0&&world.top(x-1,z)>y||z>0&&world.top(x,z-1)>y
+      const lit=x<W-1&&world.top(x+1,z)<y||z<D-1&&world.top(x,z+1)<y
       c=tint(c,(dark?.7:lit?1.14:.99)+(hash(x,y,z)-.5)*.044)
       const i=(x+W*z)*4
       im.data[i]=c>>16;im.data[i+1]=c>>8&255;im.data[i+2]=c&255;im.data[i+3]=255
     }
-    ctx.putImageData(im,0,0)
+    ctx.putImageData(im,0,0,left,top,right-left,bottom-top)
   }
   draw(canvas,sim,big=false,site=-1){
     const ctx=canvas.getContext('2d'),p=sim.p,L=canvas.width,N=L/2
@@ -36,6 +45,7 @@ export class Radar{
     if(info&&this.tile===sim.w&&sim.w.rev===this.rev&&performance.now()-info<75)return
     this.cache[canvas.id]=performance.now()
     this.update(sim.w)
+    const {W,D}=sim.w
     const span=big?W:53,s=L/span,origin=big?{x:W/2,z:D/2}:p
     const pos=(v,k)=>Math.round(N+(v-origin[k])*s)
     const rect=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
@@ -63,13 +73,13 @@ export class Radar{
         text(String.fromCharCode(65+j),(16*j+8)*s,10,cream,16)
         text(String(j+1),10,(16*j+8)*s,cream,16)
       }
-      const landmarks=sim.region===6?[['钟楼',64,54],['西市',24,36],['冰渠',43,84],['东仓',103,40],['南桥',64,91],['停机坪',64,15]]:
+      const landmarks=sim.w.modern?sim.w.landmarks:sim.region===6?[['钟楼',64,54],['西市',24,36],['冰渠',43,84],['东仓',103,40],['南桥',64,91],['停机坪',64,15]]:
         sim.region===5?[['装配区',64,58],['风塔',23,42],['高架廊桥',64,86],['停机坪',64,15],['冷却站',103,49],['南站',64,109]]:
         sim.region===4?[['太阳神殿',64,81],['沉庭',23,31],['悬桥',52,53],['停机坪',64,15],['花园',105,28],['南门',64,99]]:
         [['物资仓库',48,76],['水塔',83,66],['矿井',38,46],['停机坪',64,15],['南哨站',64,104],['东部营地',97,78]]
       if(sim.w.layout===2&&sim.region===1)landmarks[0]=['采坑',52,91]
       if(sim.w.layout===2&&sim.region===2)landmarks[0]=['潮渠',52,91]
-      districts[sim.region].forEach((label,i)=>landmarks.push([label,...[[154,43],[32,157],[166,167]][i]]))
+      if(!sim.w.modern)districts[sim.region].forEach((label,i)=>landmarks.push([label,...[[154,43],[32,157],[166,167]][i]]))
       if(sim.region!==3&&site===-1)for(const [label,x,z] of landmarks){
         if(sim.trial&&sim.mode===0&&label==='停机坪')continue
         const X=pos(x,'x'),Z=pos(z,'z')

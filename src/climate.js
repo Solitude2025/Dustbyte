@@ -10,7 +10,7 @@ export const climateShader=`
     float amount=weather.z;
     if(amount<=0.||biome==3)return c;
     vec3 ray=vWorld-cameraPosition;
-    float height=texture2D(canopy,vWorld.xz/vec2(${W}.,${D}.)).r*255.;
+    float height=texture2D(canopy,vWorld.xz/vec2(textureSize(canopy,0))).r*255.;
     float exposed=smoothstep(-1.5,.12,vWorld.y-height+.2);
     float up=max(0.,n.y);
     vec2 uv=vWorld.xz*.016+vWorld.y*.005-weather.x*vec2(.009,.002);
@@ -52,7 +52,7 @@ export const climateShader=`
       float layer=1.-smoothstep(11.,biome<=1?17.:26.,p.y);
       storm+=(.16+.84*layer)*(.17+.83*smoothstep(.25,.76,f.x*.69+f.y*.31));
     }
-    float depth=storm*.25*smoothstep(.65,7.,d)*d;
+    float depth=storm*.18*smoothstep(.65,7.,d)*d;
     float rate=biome==0?.089:biome==1?.046:biome==2?.013:biome==4?.039:biome==5?.064:.018+.079*pow(amount,4.);
     vec3 front=biome==0?vec3(.91,.625,.35):biome==1?vec3(.97,.432,.28):
       biome==2?vec3(.12,.22,.39)+lightning*vec3(.29,.39,.49):
@@ -81,7 +81,7 @@ export const skyWeather=`
       // Narrow red cloud banks, gold undersides and a violet upper sky.
       vec2 layer=vec2(q.x*.046,q.y*.48);
       float cirrus=texture2D(field,layer).r*.68+texture2D(field,layer*1.62).b*.32;
-      float bank=smoothstep(.46,.57,cirrus);
+      float bank=smoothstep(.46,.57,cirrus)*smoothstep(-.02,.095,a.y);
       float edge=bank*(1.-smoothstep(.57,.64,cirrus));
       float glow=pow(sun,9.);
       sky*=vec3(1.07,.79,.97);

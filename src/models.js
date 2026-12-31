@@ -1,3 +1,5 @@
+import {instantModel,aura} from './instant.js'
+import {fitting} from './fittings.js'
 import * as T from 'three'
 import {prop,walkerGeometry,scout} from './foundry.js'
 import {creeper,frond} from './understory.js'
@@ -20,12 +22,13 @@ function ribbon(g,x,y,z,X,Y,Z,w,c){
   g.quad([x,y,z-w,X,Y,Z-w,X,Y,Z+w,x,y,z+w],c)
 }
 export function decorationMesh(world,cx,cz,pal){
+  const {W}=world
   const b=new Batch(),flat=new Batch(),root=new T.Group()
   function sign(o){
     const {x,y,z,text,tone,width,axis}=o
     const X=axis?-1:0,Z=axis?0:-1
     const tx=Math.floor(x+X*.2),ty=Math.floor(y),tz=Math.floor(z+Z*.2)
-    if(!world.get(tx,ty,tz)||world.get(tx,ty,tz)!==world.original[tx+tz*W+ty*W*D])return
+    if(!world.get(tx,ty,tz)||world.get(tx,ty,tz)!==world.initial(world.index(tx,ty,tz)))return
     const col=BLOCKS[tone][1]
     const panelW=Math.round(width*12),panelH=text==='07'?24:18
     if(!o.pixels){
@@ -56,6 +59,7 @@ export function decorationMesh(world,cx,cz,pal){
     const tile=world.get(a,floor,k)
     const rnd=rand((x*8127+z*5913)|0)
     if(kind==='sign'){sign(o);continue}
+    if(tile&&fitting(kind,b,x,y,z,s,rnd))continue
     if(kind==='wire'){
       const {X,Y,Z,flags,sag}=o
       if(!tile||!world.get(Math.floor(X),Math.floor(Y),Math.floor(Z)))continue
@@ -299,9 +303,10 @@ export function createModels(pal){
     b.box(0,3.5,0,.87,.241,.87,0xffe3ac)
     save('beacon',b)
   }
-  for(const kind of ['heal','shield','supply','charge','upgrade','crystal']){
+  for(const kind of ['heart','shoes','heal','shield','supply','charge','upgrade','crystal']){
     const b=new Batch(),c=({heal:0x37d68a,shield:0x4cc8ff,supply:0xfcc53f,charge:0xff6145,upgrade:0xc46bfc,crystal:teal})[kind]
-    if(kind==='crystal'||kind==='upgrade'){
+    if(aura[kind])instantModel(b,kind)
+    else if(kind==='crystal'||kind==='upgrade'){
       for(let i=-2;i<=2;i++){
         const w=(3-Math.abs(i))*.144
         b.box(0,.324+i*.127,0,w,.127,w,i===0?0xfffce6:c)
@@ -313,7 +318,7 @@ export function createModels(pal){
       b.box(0,.61,0,.34,.092,.17,ink)
       for(const i of [-1,1]){
         const z=i*.293
-        if(kind==='heal'||kind==='shield'){
+        if(kind==='heal'){
           b.box(0,.28,z,.27,.093,.046,bone)
           b.box(0,.28,z,.093,.27,.046,bone)
         }else for(let j=-1;j<=1;j++)b.box(j*.156,.306,z,.09,.26,.046,ink)

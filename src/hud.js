@@ -48,7 +48,7 @@ export class HUD{
       '<div id="cross" aria-hidden="true"><i></i><i></i><i></i><i></i><b></b></div>'+
       '<div id="context" hidden></div>'+
       '<div id="vitals">'+
-        '<div class="avatar">'+icon('helmet')+'</div><span id="sprinting" hidden>疾跑</span>'+
+        '<div class="avatar">'+icon('helmet')+'</div><span id="sprinting" hidden>疾跑</span><span id="speedBuff" hidden>'+icon('shoes')+'<b id="boostTime"></b></span>'+
         '<div class="bars">'+
         '<div class="line hp">'+icon('heart')+'<div><i id="hpBar"></i></div><b id="hp">100</b></div>'+
         '<div class="line armor">'+icon('shield')+'<div><i id="armorBar"></i></div><b id="armor">50</b></div>'+
@@ -175,7 +175,9 @@ export class HUD{
     pct('hpBar',p.hp/100);pct('armorBar',p.shield/sim.shieldMax);pct('staminaBar',p.stamina/100)
     write('hp',Math.ceil(p.hp));write('armor',Math.ceil(p.shield))
     $('vitals').classList.toggle('low',p.hp<30)
-    $('sprinting').hidden=!p.sprint||this.app.state!=='playing'
+    $('speedBuff').hidden=!(p.boost>0)||this.app.state!=='playing'
+    if(p.boost>0)write('boostTime',Math.ceil(p.boost)+'s')
+    $('sprinting').hidden=p.boost>0||!p.sprint||this.app.state!=='playing'
     const skin=this.app.settings.blade||0
     if(this.lastBlade!==skin||(switched&&k===6)){
       this.lastBlade=skin

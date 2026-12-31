@@ -1,3 +1,4 @@
+import {art} from './instant.js'
 import {surface,css} from './textures.js'
 const colors={
   '.':null,k:'#111a29',K:'#0a1120',s:'#24354d',d:'#354961',m:'#576d83',g:'#899ca9',l:'#c8d6d4',w:'#fff5db',W:'#ffffff',
@@ -152,8 +153,9 @@ function equipment(name){
 function small(name){
   const {box:b,line:l,pattern:p,out}=painter()
   switch(name){
-    case 'heart':p(['.rrr..rrr.','rppprrpppr','rpwprrpppr','rprrrrrrrr','rrrrrrrrrr','.rrrrrrrr.','..rrrrrr..','...rrrr...','....rr....'],3,4);break
-    case 'shield':p(['....UU....','..UUTTUU..','UUTTUUUUUU','UUuuuuuuUU','UUuUuuuuUU','UUuUuuuuUU','UUuuuuuuUU','.UUuuuuUU.','..UUuuUU..','...UUUU...','....UU....'],3,3);break
+    case 'heart':p(art.heart,3,4);break
+    case 'shoes':p(art.shoes,2,4);break
+    case 'shield':p(art.shield,3,3);break
     case 'bolt':p(['......www','.....www.','....www..','...www...','..www....','.wwwwwww.','wwwwwww..','...www...','..www....','.www.....','ww.......'],4,3);break
     case 'play':for(let i=0;i<10;i++){const a=Math.floor(i*.62);b('k',4+i,2+a,1,12-2*a)}break
     case 'pause':b('w',3,3,4,10);b('w',9,3,4,10);break

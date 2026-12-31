@@ -42,10 +42,14 @@ export function moveBody(world,b,dt,r,h,step=false,fly=false){
       if(world.collides(b.x,b.y,b.z,r,h))b.y=y
       b.vy=0
     }
-    if(b.y>H+7){b.y=H+7;b.vy=Math.min(b.vy,0)}
+    if(b.y>world.H+7){b.y=world.H+7;b.vy=Math.min(b.vy,0)}
   }
   b.onGround=ground||(!fly&&b.vy<=0&&world.collides(b.x,b.y-.013,b.z,r,h))
   b.step=damp(b.step||0,0,15,dt)
+}
+export function liftHeight(t,lift){
+  const f=clamp(.5-.64*Math.cos(t*.48),0,1)
+  return lift.low+f*(lift.high-lift.low)
 }
 export function movePlayer(sim,dt,input){
   const p=sim.p,w=sim.w,keys=input.keys
@@ -94,7 +98,7 @@ export function movePlayer(sim,dt,input){
   p.dashRequest=false
   p.sprint=!!(sprint&&!low)
   if(p.dash<=0&&p.slide<=0){
-    const speed=p.fly?(run?18:9.2):low?3.05:p.aim?3.85:(sprint?8.65:5.65)*(p.slot===6?1.18:1)
+    const speed=p.fly?(run?18:9.2):low?3.05:p.aim?3.85:(sprint?8.65:5.65)*(p.slot===6?1.18:1)*(p.boost>0?1.35:1)
     const ice=floor===B.frozen&&!low
     const accel=p.fly?16:ice?(strength>0?4.7:1.5):p.onGround?19:6.2
     p.vx=damp(p.vx,X*speed,accel,dt)
@@ -107,6 +111,9 @@ export function movePlayer(sim,dt,input){
     p.vx*=Math.exp(-dt*1.17);p.vz*=Math.exp(-dt*1.17)
   }
   if(!p.fly){
+    if(w.sea&&p.y<w.sea.height-.38&&w.top(p.x,p.z)<w.sea.height&&(w.top(p.x,p.z)<w.sea.height-2||down('Space'))&&(w.region!==2||p.x>184)){
+      p.vy=down('Space')?6.7:Math.max(p.vy,down('KeyC')?-5:-3.1)
+    }
     // Stamina is for slides. A held direction never loses sprint speed.
     if(p.slide<=0)p.stamina=Math.min(100,p.stamina+24*dt)
     p.tired=false
@@ -118,8 +125,18 @@ export function movePlayer(sim,dt,input){
     if(p.y<ladder.y+ladder.height-.01)p.vz=(ladder.z+.34-p.z)*14
     else p.vz=-3
   }
-  const origY=p.vy,ground=p.onGround,oldX=p.x,oldZ=p.z
+  const lift=w.lift
+  const aboard=lift&&!p.fly&&Math.abs(p.x-lift.x)<1.97&&Math.abs(p.z-lift.z)<1.97&&w.get(129,58,162)
+  const before=aboard?liftHeight(sim.time-dt,lift):0
+  const origY=p.vy,ground=p.onGround,oldX=p.x,oldZ=p.z,oldY=p.y
   moveBody(w,p,dt,BODY,p.h,!p.fly&&!low&&p.vy<=0,p.fly)
+  if(aboard&&p.vy<=0&&oldY>=before-.05){
+    const next=liftHeight(sim.time,lift)
+    const carried=ground&&Math.abs(oldY-before)<.05
+    if((carried||p.y<=next+.05)&&Math.abs(p.x-lift.x)<1.97&&Math.abs(p.z-lift.z)<1.97&&!w.collides(p.x,next,p.z,BODY,p.h)){
+      p.onGround=true;p.y=next;p.vy=0
+    }
+  }
   if(!p.fly&&!crouch&&p.onGround&&w.get(Math.floor(p.x),Math.floor(p.y-.03),Math.floor(p.z))===B.spring){
     p.vy=21.4;p.onGround=false;p.grace=0;p.jumps=1;p.slide=0
     sim.sfx('spring');sim.puff(point(p.x,p.y+.17,p.z),0x4cffe1,21,3.3,.1)
@@ -153,20 +170,52 @@ export function movePlayer(sim,dt,input){
 // Bounded A* on walkable cells. Include height in the node id so underpasses
 // and bridges can coexist. Plans are short lived and recalculated after edits.
 export function findRoute(world,body,target,height=2,limit=400){
+  const {W,D,index,coords}=world
+  if(world.modern&&limit>=9000)limit=Math.max(limit,120000)
   const x=Math.floor(body.x),z=Math.floor(body.z),y=Math.round(body.y)
   const tx=Math.floor(target.x),tz=Math.floor(target.z),ty=Math.round(target.y)
   const h=Math.ceil(height)
   const start=index(x,y,z)
   const cost=(x,y,z)=>Math.abs(tx-x)+Math.abs(tz-z)+Math.abs(ty-y)*.47
   const open=[{x,y,z,i:start,g:0,f:0}],seen=new Map([[start,{g:0,prev:null}]])
+  // Modern levels have long detours. Keep the legacy tie order for old arenas.
+  const push=n=>{
+    let i=open.length
+    open.push(n)
+    while(world.modern&&i>0){
+      const parent=(i-1)>>1
+      if(open[parent].f<=n.f)break
+      open[i]=open[parent];i=parent
+    }
+    open[i]=n
+  }
+  const pop=()=>{
+    if(!world.modern){
+      let bestIdx=0
+      for(let i=1;i<open.length;i++)if(open[i].f<open[bestIdx].f)bestIdx=i
+      const n=open[bestIdx];open[bestIdx]=open[open.length-1];open.pop()
+      return n
+    }
+    const first=open[0],last=open.pop()
+    if(open.length){
+      let i=0
+      while(2*i+1<open.length){
+        let j=2*i+1
+        if(j+1<open.length&&open[j+1].f<open[j].f)j++
+        if(last.f<=open[j].f)break
+        open[i]=open[j];i=j
+      }
+      open[i]=last
+    }
+    return first
+  }
   let best=cost(x,y,z),end=start
   while(open.length&&limit-->0){
-    let bestIdx=0
-    for(let i=1;i<open.length;i++)if(open[i].f<open[bestIdx].f)bestIdx=i
-    const n=open[bestIdx];open[bestIdx]=open[open.length-1];open.pop()
+    const n=pop()
+    if(n.g!==seen.get(n.i).g)continue
     const d=cost(n.x,n.y,n.z)
-    if(d<best){best=d;end=n.i}
-    if(d<1.1)break
+    if(d<best||world.modern&&d<1.1&&n.y===ty){best=d;end=n.i}
+    if(d<1.1&&(!world.modern||n.y===ty))break
     for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
       const a=n.x+dx,b=n.z+dz
       if(a<0||b<0||a>=W||b>=D)continue
@@ -174,12 +223,12 @@ export function findRoute(world,body,target,height=2,limit=400){
       if(world.get(a,v,b)){
         if(world.get(n.x,n.y+h,n.z))continue
         v++
-      }else while(v>0&&!world.get(a,v-1,b)&&n.y-v<5)v--
-      if(!world.get(a,v-1,b))continue
+      }else while(v>0&&!world.get(a,v-1,b)&&n.y-v<(world.modern?2:5))v--
+      if(!world.get(a,v-1,b)||world.modern&&world.get(a,v-1,b)===B.spring)continue
       if(world.get(a,v,b)||world.get(a,v+1,b)||(h>2&&world.get(a,v+2,b)))continue
       const i=index(a,v,b),g=n.g+1+.2*Math.abs(n.y-v)
       if(g>=(seen.get(i)?.g??1e9))continue
-      seen.set(i,{g,prev:n.i});open.push({x:a,y:v,z:b,i,g,f:g+cost(a,v,b)*1.15})
+      seen.set(i,{g,prev:n.i});push({x:a,y:v,z:b,i,g,f:g+cost(a,v,b)*1.15})
     }
   }
   const path=[]

@@ -1,4 +1,6 @@
 import {point,plus} from './core.js'
+import {grid,Volume,EditBits} from './volume.js'
+import {dimensions,createArena} from './arenas.js'
 import {generate} from './terrain.js'
 
 import {extendArena} from './districts.js'
@@ -44,13 +46,22 @@ export const MATERIALS=[B.plank,B.wall,B.steel,B.glass,B.lamp,B.charge,B.brick,B
   B.moss,B.gold,B.jade,B.rune,B.ivy,B.lawn,B.petal,B.slate,B.crown,B.limestone,B.bark,B.spring,
   B.snow,B.frozen,B.roof,B.spruce]
 export const LUMINOUS= new Set([B.lamp,B.signal,B.ore,B.charge,B.ice,B.rune,B.spring])
-const ADJ=[1,-1,W,-W,LAYER,-LAYER]
+// A small cache shares only immutable pages; live edits, targets and saves never alias.
+const generated=new Map()
+const metadata=['start','exit','yaw','decor','spawns','targets','loot','machines','landmarks','views','sea','water','lift','voidY']
+const clone=x=>JSON.parse(JSON.stringify(x))
 export class World{
-  constructor(region=0,seed=7421,layout=2) {
+  constructor(region=0,seed=7421,layout=dimensions[region]?3:2) {
+    const modern=layout===3
+    Object.assign(this,modern?grid(...dimensions[region]):grid(192,48))
+    const {W,D,H,LAYER,ci,index}=this
+    this.views=[];this.landmarks=[];this.machines=[]
+    this.modern=modern
     this.layout=layout
     this.region=region
     this.seed=seed
-    this.data=new Uint8Array(LAYER*H)
+    const cacheKey=region+'-'+seed,cached=modern&&generated.get(cacheKey)
+    if(!cached)this.data=new Uint8Array(LAYER*H)
     this.roof=new Uint8Array(LAYER)
     this.decor=[]
     this.spawns=[]
@@ -62,12 +73,15 @@ export class World{
     this.touched=new Set()
     this.changed=new Set()
     this.rev=0
-    this.records=new Uint32Array(this.data.length)
+    this.records=modern?null:new Uint32Array(this.data.length)
     this.attachments=new Map()
     this.scanId=0
     this.changes=null
-    generate(this)
-    extendArena(this)
+    if(cached){
+      Object.assign(this,clone(cached.meta))
+      this.terrain=cached.terrain.slice();this.roof.set(cached.roof)
+    }else if(modern)createArena(this)
+    else {generate(this);extendArena(this)}
     this.ladders=this.decor.filter(o=>o.kind==='ladder')
     this.decorByChunk=new Map()
     this.dirtyDecor=new Set()
@@ -94,20 +108,38 @@ export class World{
         watch(x,y+.01,z)
       }
     }
-    this.original=this.data.slice()
-    for(let z=0;z<D;z++) for(let x=0;x<W;x++) this.updateRoof(x,z)
+    if(modern){
+      this.volume=new Volume(this,this.data,cached?.base)
+      // Only exported diagnostics need contiguous snapshots.
+      Object.defineProperties(this,{
+        data:{get:()=>this.volume.buffer??=this.volume.snapshot(false)},
+        original:{get:()=>this.volume.untouched??=this.volume.snapshot(true)}
+      })
+    }else this.original=this.data.slice()
+    if(!cached){
+      for(let z=0;z<D;z++)for(let x=0;x<W;x++)this.updateRoof(x,z)
+      if(modern){
+        const meta=clone(Object.fromEntries(metadata.map(k=>[k,this[k]])))
+        if(generated.size>=2)generated.delete(generated.keys().next().value)
+        generated.set(cacheKey,{meta,base:this.volume.base,terrain:this.terrain.slice(),roof:this.roof.slice()})
+      }
+    }
     this.dirty.clear()
     this.cutChunks.clear()
   }
-  get(x,y,z){return inside(x,y,z)?this.data[index(x,y,z)]:0}
-  solid(x,y,z){return (x<0||z<0||x>=W||z>=D||y<0)||y<H&&this.data[index(x,y,z)]!==0}
-  updateRoof(x,z){
-    let y=H-1
-    const col=x+W*z
-    while(y>0&&!this.data[col+y*LAYER]) --y
-    this.roof[col]=y+1
+  cell(i){return this.volume?this.volume.at(i):this.data[i]}
+  initial(i){return this.volume?this.volume.at(i,true):this.original[i]}
+  get(x,y,z){
+    if(!this.inside(x,y,z))return 0
+    return this.volume?this.volume.read(x,y,z):this.data[this.index(x,y,z)]
   }
-  top(x,z){return this.roof[Math.floor(x)+Math.floor(z)*W]||1}
+  solid(x,y,z){return x<0||z<0||x>=this.W||z>=this.D||y<0||this.get(x,y,z)!==0}
+  updateRoof(x,z){
+    let y=this.H-1
+    while(y>0&&!this.get(x,y,z)) --y
+    this.roof[x+this.W*z]=y+1
+  }
+  top(x,z){return this.roof[Math.floor(x)+Math.floor(z)*this.W]||1}
   ladder(p){
     for(const a of this.ladders){
       if(Math.abs(a.x-p.x)>.79||p.z-a.z<-.12||p.z-a.z>.77||p.y>a.y+a.height+.07||p.y<a.y-.35)continue
@@ -119,18 +151,18 @@ export class World{
     this.changes??=new Map()
   }
   record(i){
-    if(this.changes&&!this.changes.has(i))this.changes.set(i,[i,this.data[i],this.damage.get(i)||0])
+    if(this.changes&&!this.changes.has(i))this.changes.set(i,[i,this.cell(i),this.damage.get(i)||0])
   }
   endEdit(){
     if(!this.changes)return []
-    const result=Array.from(this.changes.values()).filter(([i,t,hp])=>this.data[i]!==t||(this.damage.get(i)||0)!==hp)
+    const result=Array.from(this.changes.values()).filter(([i,t,hp])=>this.cell(i)!==t||(this.damage.get(i)||0)!==hp)
     this.changes=null
     return result
   }
   applyEdit(list){
     this.beginEdit()
     for(const [i,t,hp] of list){
-      const {x,y,z}=coords(i)
+      const {x,y,z}=this.coords(i)
       this.record(i);this.set(x,y,z,t)
       this.damage.delete(i)
       if(hp>0)this.damage.set(i,hp)
@@ -139,34 +171,45 @@ export class World{
     this.touched.clear()
     return this.endEdit()
   }
-  surface(x,z,y=H-1){
+  surface(x,z,y=this.H-1){
+    const {H}=this
     let k=Math.min(H-1,Math.floor(y))
     x=Math.floor(x);z=Math.floor(z)
     while(k>0&&!this.get(x,k,z))k--
     return k+1
   }
   invalidate(x,z,range=1){
+    const {W,D}=this
     const xa=Math.max(0,x-range)>>4, xb=Math.min(W-1,x+range)>>4
     const za=Math.max(0,z-range)>>4, zb=Math.min(D-1,z+range)>>4
     for(let a=xa;a<=xb;a++) for(let b=za;b<=zb;b++) this.dirty.add(a+b*(W>>4))
   }
   set(x,y,z,t,remember=true) {
+    const {W,D,ci,inside,index}=this
     if(!inside(x,y,z)||y===0) return false
-    const i=index(x,y,z),old=this.data[i]
+    const i=index(x,y,z),old=this.cell(i)
     if(old===t) return false
     this.record(i)
-    this.data[i]=t
+    if(this.volume)this.volume.put(x,y,z,t)
+    else this.data[i]=t
     this.damage.delete(i)
     if(remember){
-      if(this.original[i]===t) this.changed.delete(i)
+      if(this.initial(i)===t) this.changed.delete(i)
       else this.changed.add(i)
       if(!t) this.touched.add(i)
     }
     this.cutChunks.add(ci(x,z))
+    if(this.terrain&&!t)this.terrain[x+z*W]=Math.min(y,this.terrain[x+z*W])
     this.rev++
     const decor=this.attachments.get(i)
     if(decor)for(const chunk of decor)this.dirtyDecor.add(chunk)
     const col=x+W*z
+    // Radar sees only the top and the shading of the four adjacent columns.
+    const dirty=this.radarChanges
+    if(dirty&&y>=this.roof[col]-1){
+      dirty.x0=Math.min(dirty.x0,x-1);dirty.z0=Math.min(dirty.z0,z-1)
+      dirty.x1=Math.max(dirty.x1,x+1);dirty.z1=Math.max(dirty.z1,z+1)
+    }
     if(t&&this.roof[col]<=y) this.roof[col]=y+1
     if(!t&&this.roof[col]===y+1) this.updateRoof(x,z)
     this.invalidate(x,z,LUMINOUS.has(t)||LUMINOUS.has(old)?3:1)
@@ -174,6 +217,7 @@ export class World{
     return true
   }
   hit(x,y,z,force){
+    const {index}=this
     const t=this.get(x,y,z)
     if(!t||y===0)return 0
     const i=index(x,y,z),hp=BLOCKS[t][2],d=(this.damage.get(i)||0)+force
@@ -193,13 +237,14 @@ export class World{
     if(!this.touched.size)return
     const seeds=this.touched
     this.touched=new Set()
-    if(this.scanId>=0xfffffffe){this.records.fill(0);this.scanId=0}
-    const id=this.scanId+=2,fixed=id+1,marks=this.records,data=this.data
-    const invalid=(i,j,offset)=>!data[j]||marks[j]===id||(Math.abs(offset)===1&&Math.abs(i%W-j%W)>1)||(Math.abs(offset)===W&&Math.floor(i/LAYER)!==Math.floor(j/LAYER))
+    const {W,LAYER}=this,ADJ=[1,-1,W,-W,LAYER,-LAYER]
+    if(this.scanId>=0xfffffffe){this.records?.fill(0);this.scanId=0}
+    const id=this.scanId+=2,fixed=id+1,marks=this.records||Object.create(null)
+    const invalid=(i,j,offset)=>!this.cell(j)||marks[j]===id||(Math.abs(offset)===1&&Math.abs(i%W-j%W)>1)||(Math.abs(offset)===W&&Math.floor(i/LAYER)!==Math.floor(j/LAYER))
     // A solid column down to bedrock is a cheap, exact support test. A thick
     // shelf can still be floating when a tunnel has been dug underneath it.
     const anchored=i=>{
-      for(let j=i-LAYER;j>=LAYER;j-=LAYER)if(!data[j])return false
+      for(let j=i-LAYER;j>=LAYER;j-=LAYER)if(!this.cell(j))return false
       return true
     }
     for(const cut of seeds){
@@ -217,7 +262,7 @@ export class World{
           }
           for(const n of [-LAYER,-1,1,-W,W,LAYER]){
             const j=i+n
-            if(!data[j])continue
+            if(!this.cell(j))continue
             if(marks[j]===id)continue
             if(invalid(i,j,n))continue
             if(marks[j]===fixed){supported=true;break flood}
@@ -227,9 +272,9 @@ export class World{
         }
         if(!supported){
           for(const i of queue){
-            const {x,y,z}=coords(i),t=data[i]
+            const {x,y,z}=this.coords(i),t=this.cell(i)
             this.set(x,y,z,0,false)
-            if(this.original[i]===0)this.changed.delete(i)
+            if(this.initial(i)===0)this.changed.delete(i)
             else this.changed.add(i)
             drop(x,y,z,t,queue.length)
           }
@@ -242,6 +287,7 @@ export class World{
   }
   // 3D grid DDA, including an entry normal for placing a block against a face.
   trace(o,d,max=175) {
+    const {W,H,D}=this
     let x=Math.floor(o.x),y=Math.floor(o.y),z=Math.floor(o.z)
     const sx=d.x<0?-1:1,sy=d.y<0?-1:1,sz=d.z<0?-1:1
     const ax=Math.abs(1/d.x),ay=Math.abs(1/d.y),az=Math.abs(1/d.z)
@@ -251,7 +297,7 @@ export class World{
     let nx=0,ny=0,nz=0,t=0
     while(t<=max){
       if(x<0||z<0||x>=W||z>=D||y<0||(y>=H&&sy>0))return null
-      const tile=y<H?this.data[index(x,y,z)]:0
+      const tile=this.get(x,y,z)
       if(tile) return {x,y,z,tile,nx,ny,nz,t,at:plus(o,d,t)}
       nx=ny=nz=0
       if(tx<ty&&tx<tz){x+=sx;t=tx;tx+=ax;nx=-sx}
@@ -268,10 +314,13 @@ export class World{
     return false
   }
   reconstruct(baseline){
+    const {W,D}=this
     // A nearly levelled arena is cheaper to restore as a contiguous buffer.
     // Keep the world identity, decorations and the renderer's per-frame budget.
     if(this.changed.size+this.damage.size>8192){
-      this.data.set(this.original)
+      this.radarChanges=null
+      if(this.volume){this.volume.blocks=this.volume.base.slice();this.volume.buffer=null}
+      else this.data.set(this.original)
       this.damage.clear();this.touched.clear();this.changed.clear()
       for(let z=0;z<D;z++)for(let x=0;x<W;x++)this.updateRoof(x,z)
       for(let j=0;j<W*D/(CHUNK*CHUNK);j++){
@@ -285,13 +334,13 @@ export class World{
     // Touch only edited cells. Normal invalidation updates nearby lighting,
     // hanging signs, roof heights and map caches; untouched chunks stay live.
     for(const i of this.damage.keys()){
-      const {x,z}=coords(i)
+      const {x,z}=this.coords(i)
       this.invalidate(x,z)
     }
     this.damage.clear()
     for(const i of this.changed){
-      const {x,y,z}=coords(i)
-      this.set(x,y,z,this.original[i],false)
+      const {x,y,z}=this.coords(i)
+      this.set(x,y,z,this.initial(i),false)
     }
     this.changed.clear()
     this.touched.clear()
@@ -300,10 +349,10 @@ export class World{
   }
   serialize(){
     // Contiguous patches pack even large craters into a small local save.
-    const ids=Array.from(this.changed).sort((a,b)=>a-b),runs=[]
+    const ids=this.changed instanceof EditBits?this.changed:Array.from(this.changed).sort((a,b)=>a-b),runs=[]
     let prev=-3,last=-1
     for(const i of ids){
-      const t=this.data[i]
+      const t=this.cell(i)
       if(i===prev+1&&last===t)runs[runs.length-1]++
       else runs.push(i,t,1)
       prev=i;last=t
@@ -311,16 +360,40 @@ export class World{
     return {runs,damage:[...this.damage]}
   }
   restore({runs,damage}){
-    if(runs.length%3!==0||runs.length>this.data.length*3)throw Error('bad world')
-    let end=0
+    const {LAYER,H}=this
+    if(runs.length%3!==0||runs.length>LAYER*H*3)throw Error('bad world')
+    let end=0,count=0
     for(let k=0;k<runs.length;k+=3){
       const i=runs[k],v=runs[k+1],n=runs[k+2]
-      if(![i,v,n].every(Number.isInteger)||i<end||i<LAYER||v<0||v===B.rock||v>=BLOCKS.length||n<1||i+n>this.data.length)throw Error('bad block')
-      end=i+n
+      if(![i,v,n].every(Number.isInteger)||i<end||i<LAYER||v<0||v===B.rock||v>=BLOCKS.length||n<1||i+n>LAYER*H)throw Error('bad block')
+      end=i+n;count+=n
+    }
+    // Validate the entire payload before touching the world, including later runs.
+    const bulk=this.volume&&count>65536
+    if(bulk)this.changed=new EditBits(LAYER*H,this.changed)
+    for(let k=0;k<runs.length;k+=3){
+      const i=runs[k],v=runs[k+1]
+      end=i+runs[k+2]
+      if(bulk){this.volume.fill(i,end,v,this.changed);continue}
       for(let j=i;j<end;j++){
-        const {x,y,z}=coords(j)
+        const {x,y,z}=this.coords(j)
         this.set(x,y,z,v)
       }
+    }
+    if(bulk){
+      this.radarChanges=null
+      const {W,D}=this
+      for(let z=0;z<D;z++)for(let x=0;x<W;x++){
+        let y=1
+        while(y<H&&this.volume.read(x,y,z))y++
+        this.terrain[x+z*W]=Math.min(this.terrain[x+z*W],y)
+        this.updateRoof(x,z)
+      }
+      for(let j=0;j<LAYER/(CHUNK*CHUNK);j++){
+        this.dirty.add(j);this.cutChunks.add(j)
+        if(this.decorByChunk.has(j))this.dirtyDecor.add(j)
+      }
+      this.rev++
     }
     this.damage=new Map(damage)
     this.touched.clear()

@@ -613,3 +613,19 @@ body.touch #hud #materialBar button:first-child>.icon{display:none}
   #dialog .sites h2{margin-top:4px;font-size:15px}
 }
 
+
+#speedBuff{position:absolute;bottom:0;left:0;display:flex;align-items:center;gap:3px;padding:1px 5px;border:2px solid var(--ink);background:#172330;color:#ffda56;font:clamp(13px,16em,21px)/1 Digits,monospace;z-index:2}
+#speedBuff[hidden]{display:none}
+#speedBuff img{width:1.35em;height:1.35em}
+#speedBuff b{font:inherit}
+@media(prefers-reduced-motion:no-preference){
+  #speedBuff:not([hidden])::before,#speedBuff:not([hidden])::after{position:fixed;content:"";top:28vh;width:5vw;height:38vh;pointer-events:none;background:linear-gradient(20deg,transparent 48%,#ffda564d 49%,transparent 50%),linear-gradient(-27deg,transparent 64%,#ffdf913b 65%,transparent 66%);animation:windRush .52s ease-out infinite}
+  #speedBuff::before{left:0}
+  #speedBuff::after{right:0;transform:scaleX(-1)}
+  @keyframes windRush{from{opacity:.1;width:2vw}55%{opacity:.95}to{opacity:0;width:7vw}}
+}
+
+@media(max-width:760px) and (min-aspect-ratio:11/10){
+  #speedBuff,#sprinting{bottom:calc(100% + 57px);left:0}
+  body.touch #speedBuff,body.touch #sprinting{bottom:calc(100% + 4px)}
+}
